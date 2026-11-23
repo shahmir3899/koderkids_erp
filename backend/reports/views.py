@@ -14,6 +14,7 @@ from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from students.models import Student, Attendance, LessonPlan, Student, Attendance, LessonPlan, StudentImage
+from students.utils import list_storage_folder
 from django.db.models import Count, Max, Min, Sum, Q
 from django.db.models.functions import TruncDay
 from datetime import datetime, timedelta
@@ -635,7 +636,7 @@ def fetch_student_images(student_id, start_date, end_date, max_images=DEFAULT_RE
     max_images = clamp_max_images(max_images)
     logger.info(f"Fetching images for student {student_id}, from {start_date} to {end_date}, max_images={max_images}")
     folder_path = f"{student_id}/"
-    supabase_response = supabase.storage.from_(settings.SUPABASE_BUCKET).list(folder_path)
+    supabase_response = list_storage_folder(supabase, settings.SUPABASE_BUCKET, folder_path)
     if "error" in supabase_response:
         logger.error(f"Supabase error fetching images for student {student_id}: {supabase_response['error']['message']}")
         return []
@@ -985,7 +986,7 @@ def get_student_image_uploads_count(request):
         for student in students:
             # Fetch images from Supabase for this student
             folder_path = f"{student.id}/"
-            response = supabase.storage.from_("student-images").list(folder_path)
+            response = list_storage_folder(supabase, "student-images", folder_path)
 
             if "error" in response:
                 logger.error(f"Error fetching images for student {student.id}: {response['error']['message']}")
@@ -1030,7 +1031,7 @@ def get_student_progress_images(request):
         logger.info(f"Fetching progress images for student {student_id}, month {month}, path: {folder_path}")
 
         # Fetch all files from the student's folder in Supabase
-        response = supabase.storage.from_("student-images").list(folder_path)
+        response = list_storage_folder(supabase, "student-images", folder_path)
 
         logger.info(f"Supabase list response type: {type(response)}, content: {response}")
 

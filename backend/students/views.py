@@ -43,6 +43,7 @@ from students.models import StudentImage, LessonPlan
 from rest_framework.views import APIView
 from datetime import datetime, timedelta
 from .models import StudentImage
+from .utils import list_storage_folder
 from employees.email_tasks import send_student_progress_email_task
 
 logger = logging.getLogger(__name__)
@@ -1669,7 +1670,7 @@ def get_student_images(request):
     try:
         # Get all images for the student from Supabase storage
         folder_path = f"{student_id}/"
-        response = supabase.storage.from_("student-images").list(folder_path)
+        response = list_storage_folder(supabase, "student-images", folder_path)
 
         # Handle error response - response is a list when successful
         if isinstance(response, dict) and "error" in response:
@@ -2974,7 +2975,7 @@ def my_progress(request):
         images_dict = {}
         try:
             folder_path = f"{student.id}/"
-            response = supabase.storage.from_("student-images").list(folder_path)
+            response = list_storage_folder(supabase, "student-images", folder_path)
 
             if isinstance(response, list):
                 for file in response:

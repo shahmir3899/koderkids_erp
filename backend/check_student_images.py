@@ -18,6 +18,7 @@ django.setup()
 from django.conf import settings
 from supabase import create_client
 from students.models import Student, School
+from students.utils import list_storage_folder
 import argparse
 
 
@@ -56,7 +57,7 @@ def check_images(school_id, student_class, month=None):
 
         try:
             # List files in student's folder
-            response = supabase.storage.from_(bucket_name).list(folder_path)
+            response = list_storage_folder(supabase, bucket_name, folder_path)
 
             if isinstance(response, dict) and "error" in response:
                 print(f"{student.id:<8} {student.name[:28]:<30} {'ERROR':<10} {response.get('error', {}).get('message', 'Unknown error')}")
@@ -120,7 +121,7 @@ def check_all_students_for_year(year):
         folder_path = f"{student.id}/"
 
         try:
-            response = supabase.storage.from_(bucket_name).list(folder_path)
+            response = list_storage_folder(supabase, bucket_name, folder_path)
 
             if isinstance(response, dict) and "error" in response:
                 continue

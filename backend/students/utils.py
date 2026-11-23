@@ -7,6 +7,28 @@ logger = logging.getLogger(__name__)
 
 STUDENT_IMAGES_BUCKET = "student-images"
 
+# Supabase Storage's list() returns at most 100 entries unless told otherwise,
+# sorted by name. Filenames start with the date, so a student with >100 photos
+# silently lost their newest ones. Page through the whole folder instead.
+_LIST_PAGE_SIZE = 1000
+
+
+def list_storage_folder(supabase, bucket, folder_path):
+    """Return every file in a Supabase Storage folder (all pages)."""
+    files = []
+    offset = 0
+    while True:
+        page = supabase.storage.from_(bucket).list(
+            folder_path,
+            {"limit": _LIST_PAGE_SIZE, "offset": offset, "sortBy": {"column": "name", "order": "asc"}},
+        )
+        if isinstance(page, dict):  # older client error shape — pass it through
+            return page
+        files.extend(page or [])
+        if not page or len(page) < _LIST_PAGE_SIZE:
+            return files
+        offset += _LIST_PAGE_SIZE
+
 
 def fetch_progress_images_for_student(student_id, month):
     """
@@ -21,7 +43,7 @@ def fetch_progress_images_for_student(student_id, month):
     supabase = create_client(settings.SUPABASE_URL, settings.SUPABASE_KEY)
     folder_path = f"{student_id}/"
 
-    response = supabase.storage.from_(STUDENT_IMAGES_BUCKET).list(folder_path)
+    response = list_storage_folder(supabase, STUDENT_IMAGES_BUCKET, folder_path)
 
     if isinstance(response, dict) and "error" in response:
         logger.error(f"Supabase error listing images for student {student_id}: {response}")
