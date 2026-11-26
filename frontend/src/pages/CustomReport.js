@@ -32,17 +32,33 @@ import { PageHeader } from '../components/common/PageHeader';
 // PDF GENERATION UTILITIES
 // ============================================
 
-async function fetchArrayBuffer(url) {
-  try {
-    const controller = new AbortController();
-    setTimeout(() => controller.abort(), 5000);
-    const response = await fetch(url, { mode: "cors", signal: controller.signal });
-    if (!response.ok) throw new Error(`Failed to fetch ${url}`);
-    return await response.arrayBuffer();
-  } catch (error) {
-    console.error(`Error fetching ${url}:`, error.message);
-    throw error;
+// The letterhead bytes are kept after the first successful download, so later
+// reports (and every page of a report) reuse them instead of fetching again.
+let letterheadBytesPromise = null;
+
+async function fetchArrayBuffer(url, attempts = 2) {
+  let lastError;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`Failed to fetch ${url} (HTTP ${response.status})`);
+      return await response.arrayBuffer();
+    } catch (error) {
+      lastError = error;
+      console.error(`Error fetching ${url} (attempt ${i + 1}):`, error.message);
+    }
   }
+  throw lastError;
+}
+
+function getLetterheadBytes() {
+  if (!letterheadBytesPromise) {
+    letterheadBytesPromise = fetchArrayBuffer("/bg.png").catch((error) => {
+      letterheadBytesPromise = null; // allow a retry on the next report
+      throw error;
+    });
+  }
+  return letterheadBytesPromise;
 }
 
 async function validateImageFormat(arrayBuffer) {
@@ -119,7 +135,7 @@ async function drawWrappedText(pdfDoc, page, xStart, yStart, runs, options) {
   return { newY: currentY - lineHeight, newPage: currentPage };
 }
 
-async function generatePDFWithBackground(to, subject, bodyText, lineSpacing, adminName) {
+async function generatePDFWithBackground(to, subject, bodyText, lineSpacing, adminName, onLetterheadMissing) {
   try {
     const pdfDoc = await PDFDocument.create();
     let page = pdfDoc.addPage([595, 842]);
@@ -139,16 +155,23 @@ async function generatePDFWithBackground(to, subject, bodyText, lineSpacing, adm
     const fontItalic = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
     const fontMono = await pdfDoc.embedFont(StandardFonts.Courier);
 
+    // Embed the letterhead once per document and reuse it on every page
+    let backgroundImage = null;
+    try {
+      const imageArrayBuffer = await getLetterheadBytes();
+      const isJpeg = await validateImageFormat(imageArrayBuffer);
+      backgroundImage = isJpeg
+        ? await pdfDoc.embedJpg(imageArrayBuffer)
+        : await pdfDoc.embedPng(imageArrayBuffer);
+    } catch (error) {
+      console.warn("Letterhead could not be loaded, using plain background:", error.message);
+      if (onLetterheadMissing) onLetterheadMissing(error);
+    }
+
     const drawBackgroundFunc = async (currentPage, pw, ph) => {
-      try {
-        const imageArrayBuffer = await fetchArrayBuffer("/bg.png");
-        const isJpeg = await validateImageFormat(imageArrayBuffer);
-        const backgroundImage = isJpeg
-          ? await pdfDoc.embedJpg(imageArrayBuffer)
-          : await pdfDoc.embedPng(imageArrayBuffer);
+      if (backgroundImage) {
         currentPage.drawImage(backgroundImage, { x: 0, y: 0, width: pw, height: ph });
-      } catch (error) {
-        console.warn("Using fallback background:", error.message);
+      } else {
         currentPage.drawRectangle({ x: 0, y: 0, width: pw, height: ph, color: rgb(1, 1, 1) });
       }
     };
@@ -1006,7 +1029,9 @@ const CustomReport = () => {
     // Keep modal open during generation to show progress
 
     try {
-      const pdfBlob = await generatePDFWithBackground(to, subject, bodyText, lineSpacing, adminName);
+      const pdfBlob = await generatePDFWithBackground(to, subject, bodyText, lineSpacing, adminName, () =>
+        toast.warning("Letterhead image could not be loaded — the PDF was created without it. Check your connection and generate again.")
+      );
       const url = window.URL.createObjectURL(pdfBlob);
       const link = document.createElement("a");
       link.href = url;
