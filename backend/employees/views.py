@@ -12,9 +12,12 @@ from django.utils import timezone
 from django.db.models import Avg
 from supabase import create_client, Client
 from django.conf import settings
+import logging
 import uuid
 import os
 from datetime import date, timedelta
+
+logger = logging.getLogger(__name__)
 
 
 from .models import TeacherProfile, TeacherEarning, TeacherDeduction, Notification, SalarySlip, NotificationSettings
@@ -47,6 +50,43 @@ def _parse_iso_date(raw_value):
         return date.fromisoformat(str(raw_value))
     except (TypeError, ValueError):
         return None
+
+
+def _parse_month(raw_value):
+    """Parse 'YYYY-MM' into the first day of that month, or None."""
+    if not raw_value:
+        return None
+    try:
+        year, month = str(raw_value).split('-')
+        return date(int(year), int(month), 1)
+    except (TypeError, ValueError):
+        return None
+
+
+def _add_months(first_of_month, count):
+    """Return the first day of the month `count` months after `first_of_month`."""
+    month_index = first_of_month.month - 1 + count
+    return date(first_of_month.year + month_index // 12, month_index % 12 + 1, 1)
+
+
+def next_salary_month(employee):
+    """Month (first day) to default the salary slip generator to for `employee`:
+    the month after the month their latest slip starts in, or the current
+    month if they have no slips yet. Uses the start date because some slips
+    spill a day or two into the next month (e.g. Feb 1 - Mar 2 is February's
+    slip, so March is still due)."""
+    latest = (
+        SalarySlip.objects
+        .filter(teacher=employee)
+        .order_by('-from_date', '-id')
+        .values_list('from_date', flat=True)
+        .first()
+    )
+    if latest is None:
+        today = timezone.localdate()
+        return date(today.year, today.month, 1), None
+    last_month = date(latest.year, latest.month, 1)
+    return _add_months(last_month, 1), last_month
 
 
 def build_monitoring_visit_snapshot(employee, from_date, till_date):
@@ -115,6 +155,34 @@ def build_monitoring_visit_snapshot(employee, from_date, till_date):
             })
 
     return rows
+
+
+def build_performance_snapshot(employee, from_date, till_date):
+    """Teacher performance for the slip period, as saved on the slip.
+
+    Returns {} for non-teachers or if the score can't be worked out (e.g. the
+    period is longer than the report allows); never blocks saving a slip.
+    """
+    if not employee or getattr(employee, 'role', None) != 'Teacher' or not from_date or not till_date:
+        return {}
+    try:
+        from performance.snapshots import report_for
+        from performance.views import MAX_RANGE_DAYS
+
+        if till_date < from_date or (till_date - from_date).days + 1 > MAX_RANGE_DAYS:
+            return {}
+        report = report_for(from_date, till_date, teacher_ids=[employee.id])
+    except Exception:
+        logger.exception('Performance snapshot failed for salary slip of user %s', employee.id)
+        return {}
+    if not report['teachers']:
+        return {}
+    return {
+        'period': report['period'],
+        'teacher': report['teachers'][0],
+        # Whether the teacher may see their position (used on the printed slip)
+        'show_rank': bool(report['config'].get('show_rank_to_teachers', True)),
+    }
 
 
 def build_working_days_snapshot(employee, from_date, till_date):
@@ -1072,6 +1140,14 @@ class SalarySlipListView(APIView):
         if till_date:
             queryset = queryset.filter(till_date__lte=till_date)
 
+        # Month filter (YYYY-MM): slips whose period starts in that month
+        month_start = _parse_month(request.query_params.get('month'))
+        if month_start:
+            queryset = queryset.filter(
+                from_date__year=month_start.year,
+                from_date__month=month_start.month,
+            )
+
         # Order by most recent
         queryset = queryset.order_by('-generated_at')
 
@@ -1113,6 +1189,7 @@ class SalarySlipCreateView(APIView):
             extra_fields = {
                 'monitoring_visits_snapshot': monitoring_snapshot,
                 'monitoring_visits_count': len(monitoring_snapshot),
+                'performance_snapshot': build_performance_snapshot(teacher, from_date, till_date),
                 'total_working_days': total_working_days,
                 'present_days': present_days,
                 'absent_days': absent_days,
@@ -1208,6 +1285,7 @@ class SalarySlipDetailView(APIView):
             updated_slip = serializer.save(
                 monitoring_visits_snapshot=monitoring_snapshot,
                 monitoring_visits_count=len(monitoring_snapshot),
+                performance_snapshot=build_performance_snapshot(teacher, from_date, till_date),
                 total_working_days=total_working_days,
                 present_days=present_days,
                 absent_days=absent_days,
@@ -1232,6 +1310,35 @@ class SalarySlipDetailView(APIView):
             {'message': 'Salary slip deleted successfully'},
             status=status.HTTP_204_NO_CONTENT
         )
+
+
+class SalarySlipNextMonthView(APIView):
+    """Default month for a new salary slip: the month after the employee's
+    latest slip (or the current month if they have none).
+
+    GET ?teacher_id=<id>  (Admin; non-admins always get their own)
+    -> {"teacher": id, "month": "YYYY-MM", "last_slip_month": "YYYY-MM" | null}
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        teacher_id = request.query_params.get('teacher_id')
+
+        if request.user.role == 'Admin':
+            if not teacher_id:
+                return Response({'error': 'teacher_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+            teacher = get_object_or_404(CustomUser, id=teacher_id)
+        else:
+            teacher = request.user
+            if teacher_id and str(teacher.id) != str(teacher_id):
+                return Response({'error': 'You can only view your own salary slips.'}, status=status.HTTP_403_FORBIDDEN)
+
+        month, last_month = next_salary_month(teacher)
+        return Response({
+            'teacher': teacher.id,
+            'month': month.strftime('%Y-%m'),
+            'last_slip_month': last_month.strftime('%Y-%m') if last_month else None,
+        })
 
 
 class SalarySlipMonitoringLinesPreviewView(APIView):

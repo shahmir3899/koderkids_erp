@@ -26,6 +26,11 @@ app.conf.beat_schedule = {
         'task': 'aigala.tasks.auto_transition_galleries_task',
         'schedule': crontab(minute=0),  # Hourly
     },
+    'freeze-teacher-performance': {
+        'task': 'performance.tasks.freeze_due_performance',
+        # Daily; freezes last month once its report deadline has passed (normally the 11th)
+        'schedule': crontab(hour=3, minute=15),
+    },
     'purge-old-report-generation-events': {
         'task': 'reports.tasks.purge_old_student_report_generation_events',
         'schedule': crontab(hour=2, minute=30),  # Daily at 2:30 AM

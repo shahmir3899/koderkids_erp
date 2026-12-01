@@ -42,6 +42,7 @@ from .views import (
     SalarySlipCreateView,
     SalarySlipDetailView,
     SalarySlipMonitoringLinesPreviewView,
+    SalarySlipNextMonthView,
     SalarySlipWorkingDaysPreviewView,
 
     # Notification Settings
@@ -54,10 +55,6 @@ from .views import (
 from .evaluation_views import (
     bdm_proforma_list,
     bdm_proforma_detail,
-    teacher_evaluation_list,
-    teacher_evaluation_detail,
-    calculate_evaluation,
-    my_evaluation,
 )
 
 app_name = 'employees'
@@ -168,6 +165,7 @@ urlpatterns = [
     # GET - Retrieve specific slip (own only for non-admins)
     # DELETE - Delete slip (Admin only)
     path('salary-slips/<int:pk>/', SalarySlipDetailView.as_view(), name='salary-slip-detail'),
+    path('salary-slips/next-month/', SalarySlipNextMonthView.as_view(), name='salary-slip-next-month'),
     path('salary-slips/monitoring-lines/', SalarySlipMonitoringLinesPreviewView.as_view(), name='salary-slip-monitoring-lines'),
     path('salary-slips/working-days/', SalarySlipWorkingDaysPreviewView.as_view(), name='salary-slip-working-days'),
 
@@ -182,24 +180,8 @@ urlpatterns = [
     # GET/PUT - View or update specific proforma
     path('bdm/proforma/<int:proforma_id>/', bdm_proforma_detail, name='bdm-proforma-detail'),
 
-    # ============================================
-    # Teacher Evaluation Endpoints
-    # URLs: /employees/teacher-evaluation/...
-    # NOTE: calculate/ must come before <int:teacher_id>/ to avoid Django
-    # trying to cast the string "calculate" as an integer (which would 404).
-    # ============================================
-
-    # GET - List all teacher evaluations (Admin only)
-    path('teacher-evaluation/', teacher_evaluation_list, name='teacher-evaluation-list'),
-
-    # POST - Calculate/recalculate evaluations (MUST be before <int:teacher_id>/)
-    path('teacher-evaluation/calculate/', calculate_evaluation, name='teacher-evaluation-calculate'),
-
-    # GET - View specific teacher's evaluations
-    path('teacher-evaluation/<int:teacher_id>/', teacher_evaluation_detail, name='teacher-evaluation-detail'),
-
-    # GET - Get own evaluations (Teacher self-service)
-    path('my-evaluation/', my_evaluation, name='my-evaluation'),
+    # (Old /teacher-evaluation/ and /my-evaluation/ endpoints were removed
+    # 2026-12-01; teacher scores are now under /api/performance/.)
 
     # ============================================
     # Online Students (Teacher view via Time Slots)

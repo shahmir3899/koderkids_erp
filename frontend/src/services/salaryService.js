@@ -67,6 +67,7 @@ export const salaryService = {
     if (filters.teacher_id) params.append('teacher_id', filters.teacher_id);
     if (filters.from_date) params.append('from_date', filters.from_date);
     if (filters.till_date) params.append('till_date', filters.till_date);
+    if (filters.month) params.append('month', filters.month);
 
     const queryString = params.toString();
     const url = `${API_BASE_URL}/employees/salary-slips/${queryString ? `?${queryString}` : ''}`;
@@ -83,6 +84,20 @@ export const salaryService = {
   fetchSalarySlipById: async (slipId) => {
     const response = await axios.get(
       `${API_BASE_URL}/employees/salary-slips/${slipId}/`,
+      { headers: getAuthHeaders() }
+    );
+    return response.data;
+  },
+
+  /**
+   * Default month for a new slip: the month after the employee's latest slip
+   * (current month if they have none).
+   * @param {number|string} teacherId
+   * @returns {Promise<{teacher:number, month:string, last_slip_month:string|null}>}
+   */
+  fetchNextSalaryMonth: async (teacherId) => {
+    const response = await axios.get(
+      `${API_BASE_URL}/employees/salary-slips/next-month/?teacher_id=${encodeURIComponent(teacherId)}`,
       { headers: getAuthHeaders() }
     );
     return response.data;

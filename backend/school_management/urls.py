@@ -76,6 +76,7 @@ urlpatterns = [
     path('api/courses/', include('courses.urls')),
     path('api/aigala/', include('aigala.urls')),
     path('api/onlineclasses/', include('onlineclasses.urls')),
+    path('api/performance/', include('performance.urls')),
 
 
 

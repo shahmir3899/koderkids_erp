@@ -404,6 +404,14 @@ class SalarySlip(models.Model):
         help_text="Working days marked absent"
     )
 
+    # Teacher performance for the slip period, saved server-side when the slip
+    # is saved (teachers only). Shown on screen and printed on the PDF; never affects pay.
+    performance_snapshot = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="{period, teacher} from the performance report at save time; {} if not a teacher"
+    )
+
     # Totals
     total_earnings = models.DecimalField(
         max_digits=10,
@@ -586,13 +594,10 @@ class BDMVisitProforma(models.Model):
 
 class TeacherEvaluationScore(models.Model):
     """
-    Monthly calculated teacher evaluation score.
-
-    Score formula:
-    - ERP Attendance (login-based): 30%
-    - Attitude Rating (BDM proforma): 30%
-    - Student Interest & Engagement: 20%
-    - New Enrollment Impact: 20%
+    LEGACY - no longer used. Replaced by the teacher performance score in
+    backend/performance/ (2026-12-01). The model is kept only so its table and
+    existing rows are not dropped; nothing reads or writes it any more.
+    Remove it (and drop the table) in a separate migration when ready.
     """
     RATING_CHOICES = [
         ('master_trainer', 'Master Trainer'),
@@ -663,159 +668,6 @@ class TeacherEvaluationScore(models.Model):
 
     def __str__(self):
         return f"{self.teacher.get_full_name()} - {self.month}/{self.year}: {self.total_score}%"
-
-    def calculate_score(self):
-        """
-        Calculate the weighted total score.
-
-        Weight distribution:
-        - Attendance: 30%
-        - Attitude: 30%
-        - Student Interest: 20%
-        - Enrollment Impact: 20%
-        """
-        self.total_score = (
-            (float(self.attendance_score) * 0.30) +
-            (float(self.attitude_score) * 0.30) +
-            (float(self.student_interest_score) * 0.20) +
-            (float(self.enrollment_impact_score) * 0.20)
-        )
-
-        # Assign rating based on total score
-        if self.total_score >= 85:
-            self.rating = 'master_trainer'
-        elif self.total_score >= 70:
-            self.rating = 'certified_trainer'
-        elif self.total_score >= 55:
-            self.rating = 'needs_improvement'
-        else:
-            self.rating = 'performance_review'
-
-        self.save()
-        return self.total_score
-
-    @classmethod
-    def calculate_for_teacher(cls, teacher, month, year):
-        """
-        Calculate or update evaluation score for a teacher.
-        """
-        from students.models import TeacherAttendance
-        from courses.models import TopicProgress
-        from django.db.models import Avg, Count
-
-        # Get or create score record
-        score, created = cls.objects.get_or_create(
-            teacher=teacher,
-            month=month,
-            year=year
-        )
-
-        # 1. Attendance Score
-        # Get teacher's attendance for the month
-        from django.utils import timezone
-        from datetime import date
-        month_start = date(year, month, 1)
-        if month == 12:
-            month_end = date(year + 1, 1, 1)
-        else:
-            month_end = date(year, month + 1, 1)
-
-        # Get working days from assigned schools
-        teacher_schools = teacher.assigned_schools.all()
-        total_working_days = 0
-        present_days = 0
-
-        for school in teacher_schools:
-            # Count assigned days in the month
-            current_date = month_start
-            while current_date < month_end:
-                if school.is_working_day(current_date):
-                    total_working_days += 1
-                current_date += timezone.timedelta(days=1)
-
-        # Count actual attendance
-        attendance_records = TeacherAttendance.objects.filter(
-            teacher=teacher,
-            date__gte=month_start,
-            date__lt=month_end,
-            status__in=['Present', 'Within Geofence']
-        ).count()
-
-        if total_working_days > 0:
-            score.attendance_score = min(100, (attendance_records / total_working_days) * 100)
-        else:
-            score.attendance_score = 0
-
-        # 2. Attitude Score (from Monitoring Evaluation or legacy BDM Proforma)
-        # Prefer new monitoring evaluations over legacy proforma.
-        # If multiple evaluations exist for this teacher in the month (multiple
-        # visits), take the average — fairer than picking just the latest.
-        monitoring_score = None
-        try:
-            from monitoring.models import TeacherEvaluation
-            from django.db.models import Avg as _Avg
-            monitoring_agg = TeacherEvaluation.objects.filter(
-                teacher=teacher,
-                visit__visit_date__month=month,
-                visit__visit_date__year=year,
-                normalized_score__gt=0,
-            ).aggregate(avg_score=_Avg('normalized_score'))
-
-            if monitoring_agg['avg_score'] is not None:
-                monitoring_score = monitoring_agg['avg_score']
-        except Exception:
-            pass  # monitoring app may not be installed yet
-
-        if monitoring_score is not None:
-            score.attitude_score = monitoring_score
-        else:
-            # Fall back to legacy BDM Proforma (historical data only)
-            proforma = BDMVisitProforma.objects.filter(
-                teacher=teacher,
-                month=month,
-                year=year
-            ).first()
-
-            if proforma:
-                score.attitude_score = proforma.overall_attitude_score
-            else:
-                score.attitude_score = 0
-
-        # 3. Student Interest Score (from TopicProgress completion rates)
-        # Get students in teacher's schools
-        from students.models import Student
-        students_in_schools = Student.objects.filter(
-            school__in=teacher_schools,
-            status='Active'
-        )
-
-        if students_in_schools.exists():
-            progress_stats = TopicProgress.objects.filter(
-                enrollment__student__in=students_in_schools
-            ).aggregate(
-                completed=Count('id', filter=models.Q(status='completed')),
-                total=Count('id')
-            )
-
-            if progress_stats['total'] > 0:
-                score.student_interest_score = (
-                    progress_stats['completed'] / progress_stats['total']
-                ) * 100
-            else:
-                score.student_interest_score = 0
-        else:
-            score.student_interest_score = 0
-
-        # 4. Enrollment Impact Score
-        # This would need a StudentEnrollmentRecord model to track
-        # For now, we'll set it based on student count growth
-        # Simplified: 20 students = 100%, scaling down
-        student_count = students_in_schools.count()
-        score.enrollment_impact_score = min(100, student_count * 5)  # 20 students = 100
-
-        # Calculate total
-        score.calculate_score()
-        return score
 
 
 class NotificationSettings(models.Model):

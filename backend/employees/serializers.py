@@ -303,6 +303,7 @@ class SalarySlipSerializer(serializers.ModelSerializer):
             'earnings_snapshot', 'deductions_snapshot',
             'monitoring_visits_snapshot', 'monitoring_visits_count',
             'working_days_snapshot', 'total_working_days', 'present_days', 'absent_days',
+            'performance_snapshot',
             'total_earnings', 'total_deductions', 'net_pay',
             # Formatting
             'line_spacing',
@@ -349,6 +350,7 @@ class SalarySlipCreateSerializer(serializers.ModelSerializer):
         read_only_fields = [
             'monitoring_visits_snapshot', 'monitoring_visits_count',
             'total_working_days', 'present_days', 'absent_days',
+            'performance_snapshot',
         ]
 
     def create(self, validated_data):

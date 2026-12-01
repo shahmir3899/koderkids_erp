@@ -134,6 +134,7 @@ INSTALLED_APPS = [
     'courses',
     'aigala',
     'onlineclasses',
+    'performance',
     'rest_framework_simplejwt',
     'rest_framework_simplejwt.token_blacklist',
     'django_celery_beat',

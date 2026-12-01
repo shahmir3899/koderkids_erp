@@ -682,6 +682,7 @@ export class PDFGenerator {
       netPay = 0,
       monitoringVisits = [],
       workingDays = [],
+      performance = null, // { teacher: {overall_score, band_label, rank, out_of, measures}, show_rank }
       totalWorkingDays = 0,
       presentDays = 0,
       absentDays = 0,
@@ -1133,6 +1134,68 @@ export class PDFGenerator {
           });
           yMonitoring -= lineHeight;
         }
+      }
+
+      // ============================================
+      // PERFORMANCE SECTION (teachers only, Full Width)
+      // ============================================
+      const perfRow = performance?.teacher;
+      if (perfRow) {
+        yMonitoring -= lineHeight * 0.5;
+        yMonitoring = drawSectionHeader('PERFORMANCE', this.margin, yMonitoring, 120);
+
+        const ordinalOf = (n) => {
+          const rem = n % 100;
+          if (rem >= 11 && rem <= 13) return `${n}th`;
+          return `${n}${{ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'}`;
+        };
+        let overallText;
+        if (perfRow.overall_score === null || perfRow.overall_score === undefined) {
+          overallText = 'No score: nothing was due in this period.';
+        } else {
+          overallText = `Overall: ${Number(perfRow.overall_score).toFixed(1)} / 100  -  ${perfRow.band_label || ''}`;
+          if (performance.show_rank && perfRow.rank && perfRow.out_of) {
+            overallText += `  (${ordinalOf(perfRow.rank)} of ${perfRow.out_of} teachers)`;
+          }
+        }
+        page.drawText(overallText, {
+          x: this.margin,
+          y: yMonitoring,
+          size: this.fontSize,
+          font: fontBold,
+          color: rgb(0, 0, 0),
+        });
+        yMonitoring -= lineHeight;
+
+        // Scored measures, two per line: "Lesson plans: 53.2 (111/111, 104 late)"
+        const scored = (perfRow.measures || []).filter((m) => m.applicable && m.score !== null && m.score !== undefined);
+        const columnWidth = (this.pageWidth - this.margin * 2) / 2;
+        const measureSize = this.fontSize - 1;
+        for (let i = 0; i < scored.length; i += 2) {
+          const rowY = yMonitoring;
+          [scored[i], scored[i + 1]].forEach((m, col) => {
+            if (!m) return;
+            const late = m.late ? `, ${m.late} late` : '';
+            const text = `${m.label}: ${Number(m.score).toFixed(1)} (${m.done}/${m.due}${late})`;
+            page.drawText(text.slice(0, 60), {
+              x: this.margin + col * columnWidth,
+              y: rowY,
+              size: measureSize,
+              font: fontRegular,
+              color: rgb(0, 0, 0),
+            });
+          });
+          yMonitoring -= lineHeight;
+        }
+
+        page.drawText('Worked out from work recorded in the app (done / due; late = half credit). For information; it does not change pay.', {
+          x: this.margin,
+          y: yMonitoring,
+          size: measureSize - 1,
+          font: fontRegular,
+          color: rgb(0.45, 0.45, 0.45),
+        });
+        yMonitoring -= lineHeight;
       }
 
       // ============================================

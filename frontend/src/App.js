@@ -62,7 +62,8 @@ import ProposalGenerator from './pages/crm/ProposalGenerator';
 // Monitoring Pages
 import MonitoringPage from './pages/monitoring/MonitoringPage';
 import VisitDetailPage from './pages/monitoring/VisitDetailPage';
-import EvaluationHistoryPage from './pages/monitoring/EvaluationHistoryPage';
+import TeacherPerformancePage from './pages/performance/TeacherPerformancePage';
+import MyPerformancePage from './pages/performance/MyPerformancePage';
 
 // Task Pages
 import TaskManagementPage from './pages/TaskManagementPage';
@@ -411,7 +412,10 @@ const AppContent = React.memo(function AppContent() {
       {/* ✅ Monitoring Routes - Admin & BDM */}
       <Route path="/monitoring" element={<ProtectedRoute element={<MonitoringPage />} allowedRoles={["Admin", "BDM"]} />} />
       <Route path="/monitoring/visits/:visitId" element={<ProtectedRoute element={<VisitDetailPage />} allowedRoles={["Admin", "BDM"]} />} />
-      <Route path="/monitoring/evaluations" element={<ProtectedRoute element={<EvaluationHistoryPage />} allowedRoles={["Admin", "Teacher"]} />} />
+      {/* Old Evaluation History page replaced by Teacher Performance (2026-12-01) */}
+      <Route path="/monitoring/evaluations" element={<Navigate to={localStorage.getItem('role') === 'Teacher' ? '/my-performance' : '/performance'} replace />} />
+      <Route path="/performance" element={<ProtectedRoute element={<TeacherPerformancePage />} allowedRoles={["Admin"]} />} />
+      <Route path="/my-performance" element={<ProtectedRoute element={<MyPerformancePage />} allowedRoles={["Teacher"]} />} />
 
       {/* ✅ Task Routes */}
       <Route path="/task-management" element={<ProtectedRoute element={<TaskManagementPage />} allowedRoles={["Admin"]} />} />

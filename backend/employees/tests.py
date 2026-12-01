@@ -1,11 +1,10 @@
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.test import TestCase
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from employees.models import BDMVisitProforma, TeacherEvaluationScore, SalarySlip
+from employees.models import SalarySlip
 from monitoring.models import (
     TeacherEvaluation,
     MonitoringVisit,
@@ -27,169 +26,6 @@ def make_user(username, role):
 
 def make_school(name='Test School'):
     return School.objects.create(name=name)
-
-
-# ============================================
-# calculate_for_teacher — attitude score source tests
-# ============================================
-
-class CalculateForTeacherAttitudeScoreTests(TestCase):
-    """
-    Verifies that calculate_for_teacher reads attitude_score from
-    monitoring.TeacherEvaluation when present, falls back to
-    BDMVisitProforma when not, and returns 0 when neither exists.
-    """
-
-    def setUp(self):
-        self.admin = make_user('admin_calc', 'Admin')
-        self.bdm = make_user('bdm_calc', 'BDM')
-        self.teacher = make_user('teacher_calc', 'Teacher')
-        self.school = make_school('Calc School')
-        self.school.teachers.add(self.teacher)
-        self.teacher.assigned_schools.add(self.school)
-        self.month = 4
-        self.year = 2026
-
-    def _make_visit(self, visit_date=None):
-        return MonitoringVisit.objects.create(
-            school=self.school,
-            bdm=self.bdm,
-            visit_date=visit_date or date(self.year, self.month, 15),
-            status='completed',
-        )
-
-    def _make_evaluation(self, visit, normalized_score=Decimal('75.00')):
-        return TeacherEvaluation.objects.create(
-            visit=visit,
-            teacher=self.teacher,
-            normalized_score=normalized_score,
-        )
-
-    def test_uses_monitoring_evaluation_when_present(self):
-        visit = self._make_visit()
-        self._make_evaluation(visit, normalized_score=Decimal('80.00'))
-
-        score = TeacherEvaluationScore.calculate_for_teacher(
-            self.teacher, self.month, self.year
-        )
-
-        self.assertAlmostEqual(float(score.attitude_score), 80.0, places=1)
-
-    def test_averages_multiple_evaluations_in_same_month(self):
-        visit1 = self._make_visit(visit_date=date(self.year, self.month, 5))
-        visit2 = self._make_visit(visit_date=date(self.year, self.month, 20))
-        self._make_evaluation(visit1, normalized_score=Decimal('60.00'))
-        self._make_evaluation(visit2, normalized_score=Decimal('80.00'))
-
-        score = TeacherEvaluationScore.calculate_for_teacher(
-            self.teacher, self.month, self.year
-        )
-
-        self.assertAlmostEqual(float(score.attitude_score), 70.0, places=1)
-
-    def test_falls_back_to_proforma_when_no_monitoring_evaluation(self):
-        BDMVisitProforma.objects.create(
-            teacher=self.teacher,
-            school=self.school,
-            bdm=self.bdm,
-            visit_date=date(self.year, self.month, 10),
-            month=self.month,
-            year=self.year,
-            discipline_rating=4,
-            communication_rating=4,
-            child_handling_rating=4,
-            professionalism_rating=4,
-            content_knowledge_rating=4,
-        )
-
-        score = TeacherEvaluationScore.calculate_for_teacher(
-            self.teacher, self.month, self.year
-        )
-
-        # 4 ratings × 20 = 80
-        self.assertAlmostEqual(float(score.attitude_score), 80.0, places=1)
-
-    def test_returns_zero_when_neither_evaluation_nor_proforma_exists(self):
-        score = TeacherEvaluationScore.calculate_for_teacher(
-            self.teacher, self.month, self.year
-        )
-
-        self.assertEqual(float(score.attitude_score), 0.0)
-
-    def test_monitoring_evaluation_takes_priority_over_proforma(self):
-        """When both exist, monitoring evaluation must win."""
-        visit = self._make_visit()
-        self._make_evaluation(visit, normalized_score=Decimal('90.00'))
-
-        BDMVisitProforma.objects.create(
-            teacher=self.teacher,
-            school=self.school,
-            bdm=self.bdm,
-            visit_date=date(self.year, self.month, 10),
-            month=self.month,
-            year=self.year,
-            discipline_rating=2,
-            communication_rating=2,
-            child_handling_rating=2,
-            professionalism_rating=2,
-            content_knowledge_rating=2,
-        )
-
-        score = TeacherEvaluationScore.calculate_for_teacher(
-            self.teacher, self.month, self.year
-        )
-
-        self.assertAlmostEqual(float(score.attitude_score), 90.0, places=1)
-
-    def test_zero_normalized_score_evaluations_are_excluded(self):
-        """Evaluations with normalized_score=0 must not be counted."""
-        visit = self._make_visit()
-        self._make_evaluation(visit, normalized_score=Decimal('0.00'))
-
-        score = TeacherEvaluationScore.calculate_for_teacher(
-            self.teacher, self.month, self.year
-        )
-
-        self.assertEqual(float(score.attitude_score), 0.0)
-
-
-# ============================================
-# URL routing — calculate endpoint reachable
-# ============================================
-
-class CalculateEvaluationEndpointTests(APITestCase):
-    """
-    Verifies the URL ordering fix: POST /api/employees/teacher-evaluation/calculate/
-    must return 200/400, NOT 404 (which happened when calculate/ was listed after
-    <int:teacher_id>/ and Django tried to cast "calculate" as an integer).
-    """
-
-    def setUp(self):
-        self.admin = make_user('admin_url', 'Admin')
-
-    def test_calculate_endpoint_is_reachable(self):
-        self.client.force_authenticate(user=self.admin)
-        response = self.client.post(
-            '/api/employees/teacher-evaluation/calculate/',
-            {'month': 4, 'year': 2026},
-            format='json',
-        )
-        self.assertNotEqual(
-            response.status_code,
-            404,
-            'calculate/ endpoint returned 404 — URL ordering bug is still present.',
-        )
-        self.assertIn(response.status_code, [200, 400])
-
-    def test_calculate_endpoint_blocked_for_non_admin(self):
-        teacher = make_user('teacher_url', 'Teacher')
-        self.client.force_authenticate(user=teacher)
-        response = self.client.post(
-            '/api/employees/teacher-evaluation/calculate/',
-            {'month': 4, 'year': 2026},
-            format='json',
-        )
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
 
 # ============================================
@@ -324,3 +160,123 @@ class SalarySlipMonitoringSnapshotTests(APITestCase):
         self.assertEqual(slip.monitoring_visits_count, 2)
         self.assertEqual(len(slip.monitoring_visits_snapshot), 2)
 
+
+
+# ============================================
+# Salary Slip: next-month default + month filter
+# ============================================
+
+class SalarySlipNextMonthTests(APITestCase):
+    URL = '/employees/salary-slips/next-month/'
+
+    def setUp(self):
+        self.admin = make_user('admin_next_month', 'Admin')
+        self.teacher = make_user('teacher_next_month', 'Teacher')
+        self.other = make_user('other_next_month', 'Teacher')
+
+    def _slip(self, teacher, from_date, till_date):
+        return SalarySlip.objects.create(
+            teacher=teacher,
+            from_date=from_date,
+            till_date=till_date,
+            payment_date=till_date,
+            employee_name=teacher.username,
+        )
+
+    def test_no_slips_defaults_to_current_month(self):
+        from django.utils import timezone
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(self.URL, {'teacher_id': self.teacher.id})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['month'], timezone.localdate().strftime('%Y-%m'))
+        self.assertIsNone(response.data['last_slip_month'])
+
+    def test_month_after_latest_slip_of_that_employee(self):
+        self._slip(self.teacher, date(2026, 9, 1), date(2026, 9, 30))
+        self._slip(self.teacher, date(2026, 10, 1), date(2026, 10, 31))
+        # A later slip for someone else must not affect this teacher
+        self._slip(self.other, date(2027, 2, 1), date(2027, 2, 28))
+
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(self.URL, {'teacher_id': self.teacher.id})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['month'], '2026-11')
+        self.assertEqual(response.data['last_slip_month'], '2026-10')
+
+    def test_december_rolls_over_to_january(self):
+        self._slip(self.teacher, date(2026, 12, 1), date(2026, 12, 31))
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(self.URL, {'teacher_id': self.teacher.id})
+        self.assertEqual(response.data['month'], '2027-01')
+
+    def test_slip_spilling_into_next_month_counts_as_its_start_month(self):
+        # February's slip ending on Mar 2 must not make March look paid
+        self._slip(self.teacher, date(2026, 2, 1), date(2026, 3, 2))
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(self.URL, {'teacher_id': self.teacher.id})
+        self.assertEqual(response.data['month'], '2026-03')
+        self.assertEqual(response.data['last_slip_month'], '2026-02')
+
+    def test_admin_must_pass_teacher_id(self):
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(self.URL)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_teacher_cannot_query_someone_else(self):
+        self.client.force_authenticate(user=self.teacher)
+        response = self.client.get(self.URL, {'teacher_id': self.other.id})
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_list_month_filter(self):
+        self._slip(self.teacher, date(2026, 9, 1), date(2026, 9, 30))
+        october = self._slip(self.teacher, date(2026, 10, 1), date(2026, 10, 31))
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.get(
+            '/employees/salary-slips/',
+            {'teacher_id': self.teacher.id, 'month': '2026-10'},
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([row['id'] for row in response.data], [october.id])
+
+
+# ============================================
+# Salary Slip: performance snapshot saved with the slip
+# ============================================
+
+class SalarySlipPerformanceSnapshotTests(APITestCase):
+    def setUp(self):
+        self.admin = make_user('admin_slip_perf', 'Admin')
+        self.teacher = make_user('teacher_slip_perf', 'Teacher')
+        self.bdm = make_user('bdm_slip_perf', 'BDM')
+        school = make_school('Slip Perf School')
+        school.assigned_days = [0, 2]
+        school.save()
+        self.teacher.assigned_schools.add(school)
+
+    def _payload(self, user):
+        return {
+            'teacher': user.id, 'from_date': '2026-06-01', 'till_date': '2026-06-30',
+            'payment_date': '2026-07-01', 'employee_name': user.username, 'basic_salary': '1000.00',
+            'net_pay': '1000.00', 'working_days_snapshot': [],
+        }
+
+    def test_teacher_slip_saves_performance(self):
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.post('/employees/salary-slips/create/', self._payload(self.teacher), format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        snap = response.data['performance_snapshot']
+        self.assertEqual(snap['teacher']['teacher_id'], self.teacher.id)
+        self.assertEqual(snap['period']['start'], '2026-06-01')
+        self.assertIn('measures', snap['teacher'])
+
+    def test_non_teacher_slip_has_no_performance(self):
+        self.client.force_authenticate(user=self.admin)
+        response = self.client.post('/employees/salary-slips/create/', self._payload(self.bdm), format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['performance_snapshot'], {})
+
+    def test_client_cannot_write_performance_snapshot(self):
+        self.client.force_authenticate(user=self.admin)
+        payload = {**self._payload(self.bdm), 'performance_snapshot': {'teacher': {'overall_score': 100}}}
+        response = self.client.post('/employees/salary-slips/create/', payload, format='json')
+        self.assertEqual(response.data['performance_snapshot'], {})

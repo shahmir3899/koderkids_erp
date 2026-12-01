@@ -13,6 +13,7 @@ import {
 } from '../utils/salaryCalculations';
 import { PDFGenerator } from '../utils/pdfGenerator';
 import { formatLocalDate } from '../utils/dateFormatters';
+import { monthToRange, salarySlipFilename } from '../utils/salarySlipHelpers';
 
 // Get user role from localStorage
 const getUserRole = () => localStorage.getItem('role') || '';
@@ -46,15 +47,6 @@ const INITIAL_FORM_STATE = {
   ...getDefaultDates(),  // Dynamically set default dates
 };
 
-// Helper function for filename
-const getMonthYear = (dateStr) => {
-  if (!dateStr) return '';
-  const date = new Date(dateStr);
-  const month = date.toLocaleString('en-US', { month: 'long' });
-  const year = date.getFullYear();
-  return `${month} ${year}`;
-};
-
 // ============================================
 // HOOK
 // ============================================
@@ -68,6 +60,10 @@ export function useSalarySlip() {
   const isMounted = useRef(true);
   const prevTeacherIdRef = useRef(null);
   const isLoadingHistoricalRef = useRef(false);
+  // Teacher id of the slip currently loaded from history ('' when none).
+  // While set for the selected teacher, the next-month default is not applied
+  // so the loaded slip's own period is kept.
+  const historicalTeacherRef = useRef('');
 
   // Cleanup effect
   useEffect(() => {
@@ -99,7 +95,12 @@ export function useSalarySlip() {
     generating: false,
     history: false,
     saving: false,
+    month: false,
   });
+
+  // Last-slip month for the selected employee ('YYYY-MM' or null), from the
+  // next-month endpoint; shown next to the month picker.
+  const [lastSlipMonth, setLastSlipMonth] = useState(null);
 
   // Error state
   const [error, setError] = useState(null);
@@ -117,6 +118,16 @@ export function useSalarySlip() {
   // Update form field helper
   const updateFormField = useCallback((field, value) => {
     setFormData(prev => ({ ...prev, [field]: value }));
+  }, []);
+
+  // Salary month ('YYYY-MM') is derived from the period start date.
+  const salaryMonth = formData.fromDate ? formData.fromDate.slice(0, 7) : '';
+
+  // Set the period to a whole calendar month.
+  const setSalaryMonth = useCallback((month) => {
+    const range = monthToRange(month);
+    if (!range) return;
+    setFormData(prev => ({ ...prev, ...range }));
   }, []);
 
   // ============================================
@@ -245,6 +256,43 @@ export function useSalarySlip() {
   };
   loadTeacherProfile();
 }, [selectedTeacherId, teachers]);
+
+  // Default the salary month to the month after the selected employee's
+  // latest slip. Skipped when that employee's slip was just loaded from
+  // history (its own period wins).
+  useEffect(() => {
+    if (!selectedTeacherId) {
+      setLastSlipMonth(null);
+      return;
+    }
+    if (historicalTeacherRef.current === String(selectedTeacherId)) return;
+    historicalTeacherRef.current = '';
+
+    const requestedTeacherId = selectedTeacherId;
+    let cancelled = false;
+
+    const loadNextMonth = async () => {
+      setLoading(prev => ({ ...prev, month: true }));
+      try {
+        const data = await salaryService.fetchNextSalaryMonth(requestedTeacherId);
+        if (cancelled || !isMounted.current) return;
+        setLastSlipMonth(data?.last_slip_month || null);
+        const range = monthToRange(data?.month);
+        if (range) setFormData(prev => ({ ...prev, ...range }));
+      } catch (err) {
+        if (cancelled || !isMounted.current) return;
+        console.warn('Next salary month unavailable:', err?.response?.data || err.message);
+        setLastSlipMonth(null);
+      } finally {
+        if (!cancelled && isMounted.current) {
+          setLoading(prev => ({ ...prev, month: false }));
+        }
+      }
+    };
+
+    loadNextMonth();
+    return () => { cancelled = true; };
+  }, [selectedTeacherId]);
 
   useEffect(() => {
     const loadMonitoringPreview = async () => {
@@ -558,7 +606,7 @@ export function useSalarySlip() {
   // ============================================
 
   const downloadPDF = useCallback(async (options = {}) => {
-    const { skipAutoSave = false } = options;
+    const { skipAutoSave = false, performance = null } = options;
 
     // Validate first
     if (!validateForm()) return;
@@ -584,6 +632,7 @@ export function useSalarySlip() {
         deductions,
         monitoringVisits,
         workingDays,
+        performance,
       };
 
       // Generate PDF blob
@@ -593,7 +642,7 @@ export function useSalarySlip() {
       if (!isMounted.current) return;
 
       // Download using static helper
-      const filename = `Salary_Slip_${formData.name.replace(/\s+/g, '_')}_${getMonthYear(formData.fromDate).replace(/\s+/g, '_')}.pdf`;
+      const filename = salarySlipFilename(formData.name, formData.fromDate);
       PDFGenerator.downloadPDF(pdfBlob, filename);
 
       toast.success('Salary slip generated successfully!');
@@ -614,7 +663,7 @@ export function useSalarySlip() {
         setLoading(prev => ({ ...prev, generating: false }));
       }
     }
-  }, [formData, earnings, deductions, calculations, workingDays, validateForm, saveSalarySlipToDb]);
+  }, [formData, earnings, deductions, calculations, monitoringVisits, workingDays, validateForm, saveSalarySlipToDb]);
 
   // ============================================
   // LOAD/DELETE HISTORICAL SLIPS
@@ -660,6 +709,7 @@ export function useSalarySlip() {
 
       // Update selected teacher - set flags FIRST to prevent useEffect from re-fetching
       isLoadingHistoricalRef.current = true;
+      historicalTeacherRef.current = String(slip.teacher);
       prevTeacherIdRef.current = String(slip.teacher);
       setSelectedTeacherId(String(slip.teacher));
 
@@ -708,6 +758,7 @@ export function useSalarySlip() {
     setSelectedHistorySlip(null);
     setSelectedTeacherId('');
     prevTeacherIdRef.current = null;
+    historicalTeacherRef.current = '';
     setFormData(INITIAL_FORM_STATE);
     setEarnings([]);
     setDeductions([]);
@@ -733,6 +784,11 @@ export function useSalarySlip() {
     // Self-Service Mode
     isSelfServiceMode,
     userRole,
+
+    // Salary month
+    salaryMonth,
+    setSalaryMonth,
+    lastSlipMonth,
 
     // History State
     salarySlipHistory,

@@ -2,7 +2,7 @@ import React from 'react';
 import { formatDateWithOrdinal, getMonthYear } from '../../utils/dateFormatters';
 import { formatCurrency } from '../../utils/currencyFormatters';
 
-export function SalarySlipPreview({ data }) {
+export function SalarySlipPreview({ data, maxHeight = '400px' }) {
   // Handle both newline and comma-separated schools
   const parseSchools = (schoolsStr) => {
     if (!schoolsStr) return ['None'];
@@ -33,7 +33,7 @@ export function SalarySlipPreview({ data }) {
       backgroundColor: 'white',
       border: '1px solid #E5E7EB',
       borderRadius: '0.5rem',
-      maxHeight: '400px',
+      maxHeight,
       overflowY: 'auto',
       color: '#1F2937',
     }}>

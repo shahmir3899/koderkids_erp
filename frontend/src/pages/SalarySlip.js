@@ -19,6 +19,9 @@ import { WorkingDaysSelector } from '../components/salary/WorkingDaysSelector';
 import { CalculatedValues } from '../components/salary/CalculatedValues';
 import { SalarySlipPreview } from '../components/salary/SalarySlipPreview';
 import ReportCompletionLine from '../components/salary/ReportCompletionLine';
+import { SalarySlipViewModal } from '../components/salary/SalarySlipViewModal';
+import { SalarySlipPerformance } from '../components/salary/SalarySlipPerformance';
+import { isFullMonth, formatMonthLabel } from '../utils/salarySlipHelpers';
 import { PageHeader } from '../components/common/PageHeader';
 
 // Design Constants
@@ -166,9 +169,40 @@ const getResponsiveStyles = (isMobile, isTablet) => ({
     transition: `all ${TRANSITIONS.fast}`,
     marginRight: SPACING.xs,
   },
+  viewButton: {
+    backgroundColor: 'rgba(52, 211, 153, 0.25)',
+    color: '#34D399',
+  },
   loadButton: {
     backgroundColor: 'rgba(96, 165, 250, 0.3)',
     color: '#60A5FA',
+  },
+  hint: {
+    fontSize: FONT_SIZES.xs,
+    color: COLORS.text.whiteSubtle,
+    marginTop: SPACING.xs,
+  },
+  linkButton: {
+    background: 'none',
+    border: 'none',
+    padding: 0,
+    color: '#93C5FD',
+    cursor: 'pointer',
+    fontSize: FONT_SIZES.xs,
+    textDecoration: 'underline',
+  },
+  existingBanner: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    padding: `${SPACING.sm} ${SPACING.md}`,
+    marginBottom: SPACING.md,
+    borderRadius: BORDER_RADIUS.md,
+    backgroundColor: 'rgba(251, 191, 36, 0.12)',
+    border: '1px solid rgba(251, 191, 36, 0.35)',
+    color: '#FDE68A',
+    fontSize: FONT_SIZES.sm,
   },
   deleteButton: {
     backgroundColor: 'rgba(248, 113, 113, 0.3)',
@@ -201,9 +235,15 @@ function SalarySlipPage() {
 
   // Delete confirmation state
   const [deleteConfirmId, setDeleteConfirmId] = useState(null);
+  // Read-only view modal (slip id or null)
+  const [viewSlipId, setViewSlipId] = useState(null);
+  // Show From/Till inputs instead of the month picker (part-month slips)
+  const [useCustomDates, setUseCustomDates] = useState(false);
   // Update/Create dialog state
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
   const [isGeneratingPDF, setIsGeneratingPDF] = useState(false);
+  // Live performance for the selected teacher + period (printed on the PDF)
+  const [slipPerformance, setSlipPerformance] = useState(null);
   // Track existing slip found during duplicate check (for fresh prints)
   const [existingSlipForPeriod, setExistingSlipForPeriod] = useState(null);
   const [reportCompletion, setReportCompletion] = useState({
@@ -232,6 +272,10 @@ function SalarySlipPage() {
     // Self-Service Mode
     isSelfServiceMode,
     userRole,
+    // Salary month
+    salaryMonth,
+    setSalaryMonth,
+    lastSlipMonth,
     // History
     salarySlipHistory,
     selectedHistorySlip,
@@ -261,6 +305,29 @@ function SalarySlipPage() {
       // Auto-clear confirmation after 3 seconds
       setTimeout(() => setDeleteConfirmId(null), 3000);
     }
+  };
+
+  // Loaded/entered period is not a whole calendar month -> show date inputs
+  const showCustomDates = useCustomDates || !isFullMonth(formData.fromDate, formData.tillDate);
+
+  // A saved slip already exists for this employee + month (other than the one loaded)
+  const existingSlipForMonth = !isSelfServiceMode && selectedTeacherId && salaryMonth
+    ? salarySlipHistory.find((slip) =>
+        String(slip.teacher) === String(selectedTeacherId) &&
+        slip.from_date?.slice(0, 7) === salaryMonth &&
+        slip.id !== selectedHistorySlip?.id
+      )
+    : null;
+
+  // Performance is only scored for teachers
+  const selectedTeacherIsTeacher = !isSelfServiceMode && teachers.some(
+    (t) => String(t.id) === String(selectedTeacherId) && t.role === 'Teacher'
+  );
+
+  // "Load into form" from the view modal
+  const handleLoadFromView = (slipId) => {
+    setViewSlipId(null);
+    loadHistoricalSlip(slipId);
   };
 
   // Format date for display
@@ -354,7 +421,7 @@ function SalarySlipPage() {
     }
 
     // No duplicate found - generate and save as new
-    downloadPDF();
+    downloadPDF({ performance: selectedTeacherIsTeacher ? slipPerformance : null });
   };
 
   // Execute PDF generation with update or create
@@ -362,7 +429,7 @@ function SalarySlipPage() {
     setIsGeneratingPDF(true);
     try {
       // Download PDF first (skip auto-save since we'll handle it)
-      await downloadPDF({ skipAutoSave: true });
+      await downloadPDF({ skipAutoSave: true, performance: selectedTeacherIsTeacher ? slipPerformance : null });
 
       // Determine which slip to update (loaded from history OR found duplicate)
       const slipToUpdate = selectedHistorySlip || existingSlipForPeriod;
@@ -597,7 +664,7 @@ function SalarySlipPage() {
                       <th style={styles.historyHeader}>Period</th>
                       {!isMobile && <th style={styles.historyHeader}>Payment Date</th>}
                       <th style={{ ...styles.historyHeader, textAlign: 'right' }}>Net Pay</th>
-                      <th style={{ ...styles.historyHeader, textAlign: 'center' }}>Download</th>
+                      <th style={{ ...styles.historyHeader, textAlign: 'center' }}>Slip</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -636,10 +703,10 @@ function SalarySlipPage() {
                               color: '#A78BFA',
                               padding: `${SPACING.sm} ${SPACING.md}`,
                             }}
-                            onClick={() => loadHistoricalSlip(slip.id)}
-                            title="Download salary slip"
+                            onClick={() => setViewSlipId(slip.id)}
+                            title="View and download salary slip"
                           >
-                            {isMobile ? '📥' : '📥 Download'}
+                            {isMobile ? '👁️' : '👁️ View'}
                           </button>
                         </td>
                       </tr>
@@ -650,30 +717,6 @@ function SalarySlipPage() {
             </CollapsibleSection>
           )}
 
-          {/* Show selected slip preview and download */}
-          {selectedHistorySlip && (
-            <CollapsibleSection title="Salary Slip Preview" defaultOpen={true}>
-              <SalarySlipPreview
-                data={{
-                  ...formData,
-                  ...calculations,
-                  earnings: [{ category: 'Salary', amount: calculations.proratedSalary }, ...earnings],
-                  deductions,
-                  monitoringVisits,
-                }}
-              />
-              <div style={{ marginTop: SPACING.lg }}>
-                <Button
-                  onClick={downloadPDF}
-                  disabled={loading.generating}
-                  variant="primary"
-                  style={{ width: '100%' }}
-                >
-                  {loading.generating ? 'Generating PDF...' : '📥 Download PDF'}
-                </Button>
-              </div>
-            </CollapsibleSection>
-          )}
         </div>
       ) : (
         /* ============================================ */
@@ -844,28 +887,95 @@ function SalarySlipPage() {
           {/* SALARY PERIOD & SETTINGS SECTION */}
           {/* ============================================ */}
           <CollapsibleSection title="📅 Salary Period & Settings">
+            {existingSlipForMonth && (
+              <div style={styles.existingBanner}>
+                <span>
+                  ⚠️ A slip for {formatMonthLabel(salaryMonth)} already exists for this employee
+                  ({existingSlipForMonth.period_display}).
+                </span>
+                <button
+                  type="button"
+                  style={{ ...styles.actionButton, backgroundColor: '#059669', color: '#FFFFFF', fontWeight: FONT_WEIGHTS.semibold }}
+                  onClick={() => setViewSlipId(existingSlipForMonth.id)}
+                >
+                  View
+                </button>
+                <button
+                  type="button"
+                  style={{ ...styles.actionButton, backgroundColor: '#2563EB', color: '#FFFFFF', fontWeight: FONT_WEIGHTS.semibold }}
+                  onClick={() => loadHistoricalSlip(existingSlipForMonth.id)}
+                >
+                  Load to edit
+                </button>
+              </div>
+            )}
             <div style={styles.formGrid}>
-              {/* From Date */}
-              <div style={styles.fieldGroup}>
-                <label style={styles.label}>From Date:</label>
-                <input
-                  type="date"
-                  value={formData.fromDate}
-                  onChange={(e) => updateFormField('fromDate', e.target.value)}
-                  style={styles.input}
-                />
-              </div>
+              {showCustomDates ? (
+                <>
+                  {/* From Date */}
+                  <div style={styles.fieldGroup}>
+                    <label style={styles.label}>From Date:</label>
+                    <input
+                      type="date"
+                      value={formData.fromDate}
+                      onChange={(e) => updateFormField('fromDate', e.target.value)}
+                      style={styles.input}
+                    />
+                    <div style={styles.hint}>
+                      <button
+                        type="button"
+                        style={styles.linkButton}
+                        onClick={() => {
+                          setUseCustomDates(false);
+                          setSalaryMonth(salaryMonth);
+                        }}
+                      >
+                        Use whole month instead
+                      </button>
+                    </div>
+                  </div>
 
-              {/* Till Date */}
-              <div style={styles.fieldGroup}>
-                <label style={styles.label}>Till Date:</label>
-                <input
-                  type="date"
-                  value={formData.tillDate}
-                  onChange={(e) => updateFormField('tillDate', e.target.value)}
-                  style={styles.input}
-                />
-              </div>
+                  {/* Till Date */}
+                  <div style={styles.fieldGroup}>
+                    <label style={styles.label}>Till Date:</label>
+                    <input
+                      type="date"
+                      value={formData.tillDate}
+                      onChange={(e) => updateFormField('tillDate', e.target.value)}
+                      style={styles.input}
+                    />
+                  </div>
+                </>
+              ) : (
+                /* Salary Month */
+                <div style={styles.fieldGroup}>
+                  <label style={styles.label}>Salary Month:</label>
+                  <input
+                    type="month"
+                    value={salaryMonth}
+                    onChange={(e) => setSalaryMonth(e.target.value)}
+                    disabled={loading.month}
+                    style={{ ...styles.input, colorScheme: 'dark' }}
+                  />
+                  <div style={styles.hint}>
+                    {loading.month
+                      ? 'Finding next month...'
+                      : selectedTeacherId
+                        ? (lastSlipMonth
+                            ? `Last slip: ${formatMonthLabel(lastSlipMonth)}`
+                            : 'No previous slips for this employee')
+                        : 'Select an employee to default to their next unpaid month'}
+                    {' · '}
+                    <button
+                      type="button"
+                      style={styles.linkButton}
+                      onClick={() => setUseCustomDates(true)}
+                    >
+                      Custom dates
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Payment Date */}
               <div style={styles.fieldGroup}>
@@ -943,6 +1053,21 @@ function SalarySlipPage() {
               readOnly={isSelfServiceMode}
             />
           </CollapsibleSection>
+
+          {/* ============================================ */}
+          {/* PERFORMANCE SECTION - teachers only, on screen only */}
+          {/* ============================================ */}
+          {selectedTeacherIsTeacher && (
+            <CollapsibleSection title="📈 Performance">
+              <SalarySlipPerformance
+                teacherId={selectedTeacherId}
+                fromDate={formData.fromDate}
+                tillDate={formData.tillDate}
+                isMobile={isMobile}
+                onLoaded={setSlipPerformance}
+              />
+            </CollapsibleSection>
+          )}
 
           {/* ============================================ */}
           {/* SUMMARY & PREVIEW SECTION */}
@@ -1061,9 +1186,16 @@ function SalarySlipPage() {
                         </td>
                         <td style={{ ...styles.historyCell, textAlign: 'center' }}>
                           <button
+                            style={{ ...styles.actionButton, ...styles.viewButton }}
+                            onClick={() => setViewSlipId(slip.id)}
+                            title="View this slip"
+                          >
+                            {isMobile ? '👁️' : 'View'}
+                          </button>
+                          <button
                             style={{ ...styles.actionButton, ...styles.loadButton }}
                             onClick={() => loadHistoricalSlip(slip.id)}
-                            title="Load this slip"
+                            title="Load this slip into the form to edit"
                           >
                             {isMobile ? '📄' : 'Load'}
                           </button>
@@ -1085,6 +1217,14 @@ function SalarySlipPage() {
           )}
         </>
         )
+      )}
+
+      {viewSlipId && (
+        <SalarySlipViewModal
+          slipId={viewSlipId}
+          onClose={() => setViewSlipId(null)}
+          onLoad={isSelfServiceMode ? undefined : handleLoadFromView}
+        />
       )}
 
       {/* Keyframe animations */}
