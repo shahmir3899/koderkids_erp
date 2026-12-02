@@ -3,6 +3,7 @@ REST endpoints for the guided reconciliation flow (see ai/reconciliation.py).
 Admin only: these create transactions and can post a balance adjustment.
 """
 
+import logging
 from decimal import Decimal, InvalidOperation
 
 from rest_framework import status
@@ -17,7 +18,9 @@ from finance.models import Account
 from . import reconciliation as rec
 from .models import ReconciliationSession
 
-SUPPORTED_FORMATS = ['pdf', 'xlsx', 'xls', 'csv', 'png', 'jpg', 'jpeg']
+logger = logging.getLogger(__name__)
+
+SUPPORTED_FORMATS =['pdf', 'xlsx', 'xls', 'csv', 'png', 'jpg', 'jpeg']
 
 
 class _AdminView(APIView):
@@ -69,12 +72,23 @@ class ReconcileStartView(_AdminView):
         except ImportError as e:
             return Response({'error': f'Missing dependency: {e}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         except Exception as e:
+            logger.exception('Could not parse statement %s', file.name)
             return Response({'error': f'Failed to read the statement: {e}'}, status=status.HTTP_400_BAD_REQUEST)
 
         def go():
             session = rec.start_session(request.user, account, parsed, file.name)
             return Response(rec.serialize_session(session), status=status.HTTP_201_CREATED)
-        return self._run(go)
+        try:
+            return self._run(go)
+        except Exception as e:
+            # Without this an unexpected error became a bare HTML 500 and the wizard
+            # could only show "Could not read the statement".
+            logger.exception('Reconciliation start failed for %s (account %s)', file.name, account.pk)
+            return Response(
+                {'error': f'The statement was read ({len(parsed.get("transactions") or [])} rows) '
+                          f'but matching it failed: {type(e).__name__}: {e}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
 
 
 class ReconcileOpenView(_AdminView):

@@ -65,7 +65,24 @@ def parse_date(value: Any) -> Optional[date]:
     return None
 
 
+# Amounts are stored as numeric(14, 2), so at most 12 digits before the point. A longer
+# number on a statement is an account or reference number (Bank Islami prints 15-digit
+# account numbers in descriptions), not money; Postgres rejects it on save.
+MAX_AMOUNT = Decimal('1000000000000')
+
+
 def parse_amount(value: Any) -> Optional[Decimal]:
+    """
+    Parse an amount cell. Returns None when the cell is not a number, or is too
+    large to be an amount (see MAX_AMOUNT).
+    """
+    number = _parse_amount_raw(value)
+    if number is not None and (not number.is_finite() or abs(number) >= MAX_AMOUNT):
+        return None
+    return number
+
+
+def _parse_amount_raw(value: Any) -> Optional[Decimal]:
     """
     Parse an amount cell. Returns None when the cell is not a number.
     Handles commas, decimals, (negative) brackets, leading minus, currency

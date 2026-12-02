@@ -180,3 +180,14 @@ class ReconciliationFlowTests(TestCase):
         res = self.client.get(f'/api/ai/reconcile/open/?account_id={self.bank.id}')
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data['id'], data['id'])
+
+    def test_unexpected_matching_error_returns_readable_message(self):
+        # An unexpected error after parsing used to surface as a bare HTML 500,
+        # so the wizard could only say "Could not read the statement".
+        from unittest import mock
+        with mock.patch('ai.reconciliation.start_session', side_effect=ValueError('boom')), \
+                self.assertLogs('ai.reconcile_views', level='ERROR'):
+            res = self._start()
+        self.assertEqual(res.status_code, 500)
+        self.assertIn('matching it failed', res.data['error'])
+        self.assertIn('ValueError: boom', res.data['error'])

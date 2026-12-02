@@ -26,6 +26,13 @@ class ScalarParsingTests(SimpleTestCase):
         for text in ['', '-', 'Salary Mar', '31-12-2025', '12/31/2025', None]:
             self.assertIsNone(parse_amount(text), text)
 
+    def test_account_numbers_are_not_amounts(self):
+        # 15-digit account numbers (as printed in statement descriptions) overflowed
+        # numeric(14, 2) on Postgres. These are made-up numbers.
+        for value in ['123456789012345', '987654321098765', 123456789012345, float('nan')]:
+            self.assertIsNone(parse_amount(value), value)
+        self.assertEqual(parse_amount('999,999,999,999.99'), D('999999999999.99'))
+
     def test_dates(self):
         self.assertEqual(parse_date('31/12/2025'), date(2025, 12, 31))
         self.assertEqual(parse_date('31-Dec-2025'), date(2025, 12, 31))
