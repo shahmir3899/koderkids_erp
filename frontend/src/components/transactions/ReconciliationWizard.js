@@ -19,6 +19,14 @@ const money = (n) =>
   `PKR ${Math.abs(Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 const TYPES_FOR = { in: ['Income', 'Transfer'], out: ['Expense', 'Transfer'] };
+// Statement rows the user decides on (unreadable rows are asked about, not dropped).
+const REVIEWABLE = ['new', 'earlier', 'unreadable'];
+
+const lineDirection = (l) => (l.deposit > 0 && !(l.withdrawal > 0) ? 'in' : l.withdrawal > 0 && !(l.deposit > 0) ? 'out' : '');
+const lineAmount = (l) => {
+  const d = lineDirection(l);
+  return d === 'in' ? String(l.deposit) : d === 'out' ? String(l.withdrawal) : '';
+};
 
 export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
   const [accountId, setAccountId] = useState('');
@@ -37,10 +45,22 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
   const lines = useMemo(() => session?.lines || [], [session]);
   const pending = useMemo(() => lines.filter((l) => l.status === 'pending'), [lines]);
   const skipped = useMemo(
-    () => lines.filter((l) => l.status === 'skipped' && (l.bucket === 'new' || l.bucket === 'earlier')),
+    () => lines.filter((l) => l.status === 'skipped' && REVIEWABLE.includes(l.bucket)),
     [lines]
   );
   const current = pending[0] || null;
+  // Fields of the current line the user must check, e.g. {amount: 'reason', category: 'reason'}.
+  const flags = useMemo(() => {
+    const out = {};
+    (current?.suggestion?.review || []).forEach((f) => {
+      out[f.field] = f.reason;
+    });
+    return out;
+  }, [current]);
+  const categoryOptions = useMemo(
+    () => (session?.categories && session.categories[edit.transaction_type]) || [],
+    [session, edit.transaction_type]
+  );
   const otherAccounts = useMemo(
     () => accounts.filter((a) => !session || a.id !== session.account.id),
     [accounts, session]
@@ -50,8 +70,11 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
   useEffect(() => {
     if (!current) return;
     const s = current.suggestion || {};
+    const direction = lineDirection(current);
     setEdit({
-      transaction_type: s.type || (current.deposit > 0 ? 'Income' : 'Expense'),
+      direction,
+      amount: lineAmount(current),
+      transaction_type: s.type || (direction === 'in' ? 'Income' : direction === 'out' ? 'Expense' : ''),
       category: s.category || '',
       notes: current.description || '',
       counter_account_id: s.counter_account_id || '',
@@ -100,17 +123,36 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
 
   const approve = useCallback(() => {
     if (!current) return;
+    const amount = Number(String(edit.amount || '').replace(/,/g, ''));
+    if (!edit.direction) return setError('Choose whether the money came in or went out.');
+    if (!(amount > 0)) return setError('Enter the amount from the statement.');
+    if (!edit.date) return setError('Enter the date of this entry.');
+    if (!edit.transaction_type) return setError('Choose the type of this entry.');
     if (edit.transaction_type === 'Transfer' && !edit.counter_account_id) {
       return setError('Choose the other account for this transfer.');
     }
+    if (edit.transaction_type !== 'Transfer' && flags.category && !(edit.category || '').trim()) {
+      return setError('Choose a category for this entry.');
+    }
     act(current, 'approve', {
+      direction: edit.direction,
+      amount: String(amount),
       transaction_type: edit.transaction_type,
       category: edit.category,
       notes: edit.notes,
-      date: edit.date || undefined,
+      date: edit.date,
       counter_account_id: edit.counter_account_id ? Number(edit.counter_account_id) : undefined,
     });
-  }, [current, edit, act]);
+  }, [current, edit, flags, act]);
+
+  // Money in/out decides which types fit; keep the type valid when it changes.
+  const setDirection = (direction) => {
+    const allowed = TYPES_FOR[direction] || [];
+    const type = allowed.includes(edit.transaction_type)
+      ? edit.transaction_type
+      : direction === 'in' ? 'Income' : direction === 'out' ? 'Expense' : '';
+    setEdit({ ...edit, direction, transaction_type: type });
+  };
 
   const skip = useCallback(() => current && act(current, 'skip'), [current, act]);
 
@@ -258,38 +300,86 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
             {current.bucket === 'earlier' && <span style={styles.tag}>Before the sync point</span>}
             {current.balance_ok === false && <span style={{ ...styles.tag, background: '#991B1B' }}>Balance mismatch</span>}
           </div>
-          {current.suggestion?.date_inferred ? (
+          {Object.keys(flags).length > 0 && (
+            <div style={styles.notice}>
+              <strong>Please check before approving:</strong>
+              <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
+                {Object.entries(flags).map(([field, reason]) => (
+                  <li key={field}>
+                    <strong style={{ textTransform: 'capitalize' }}>{field}</strong>: {reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div style={{ ...styles.amount, color: edit.direction === 'in' ? '#6EE7B7' : edit.direction === 'out' ? '#FCA5A5' : '#fff' }}>
+            {edit.direction === 'in' ? '+ ' : edit.direction === 'out' ? '− ' : ''}
+            {Number(String(edit.amount || '').replace(/,/g, '')) > 0
+              ? money(String(edit.amount).replace(/,/g, ''))
+              : 'Amount needed'}
+          </div>
+
+          <div style={styles.formGrid}>
             <label style={styles.label}>
-              Date (not printed on the statement; confirm it
-              {current.suggestion.date_min && current.suggestion.date_max
-                ? `, between ${current.suggestion.date_min} and ${current.suggestion.date_max}`
-                : ''}
-              )
+              Date
               <input
                 type="date"
                 value={edit.date || ''}
+                min={current.suggestion?.date_min || undefined}
+                max={current.suggestion?.date_max || undefined}
                 onChange={(e) => setEdit({ ...edit, date: e.target.value })}
-                style={styles.input}
+                style={flagged(styles.input, flags.date)}
               />
             </label>
-          ) : (
-            <div style={styles.date}>{current.date}</div>
-          )}
-          <div style={styles.desc}>{current.description || '(no description)'}</div>
-          <div style={{ ...styles.amount, color: current.deposit > 0 ? '#6EE7B7' : '#FCA5A5' }}>
-            {current.deposit > 0 ? '+ ' : '− '}
-            {money(current.deposit > 0 ? current.deposit : current.withdrawal)}
+            <label style={styles.label}>
+              Amount (PKR)
+              <input
+                inputMode="decimal"
+                value={edit.amount || ''}
+                placeholder="e.g. 25000"
+                onChange={(e) => setEdit({ ...edit, amount: e.target.value })}
+                style={flagged(styles.input, flags.amount)}
+              />
+            </label>
+            <label style={styles.label}>
+              Money
+              <select
+                value={edit.direction || ''}
+                onChange={(e) => setDirection(e.target.value)}
+                style={flagged(styles.input, flags.amount && !edit.direction)}
+              >
+                <option value="">Choose…</option>
+                <option value="in">Came in (deposit)</option>
+                <option value="out">Went out (withdrawal)</option>
+              </select>
+            </label>
           </div>
+          {current.balance != null && (
+            <p style={styles.hint}>Statement running balance after this row: {money(current.balance)}</p>
+          )}
+
+          <label style={styles.label}>
+            Description
+            <input
+              value={edit.notes || ''}
+              placeholder="What was this payment for?"
+              onChange={(e) => setEdit({ ...edit, notes: e.target.value })}
+              style={flagged(styles.input, flags.description)}
+            />
+          </label>
 
           <div style={styles.formGrid}>
             <label style={styles.label}>
               Type
               <select
                 value={edit.transaction_type || ''}
+                disabled={!edit.direction}
                 onChange={(e) => setEdit({ ...edit, transaction_type: e.target.value })}
                 style={styles.input}
               >
-                {TYPES_FOR[current.deposit > 0 ? 'in' : 'out'].map((t) => (
+                {!edit.direction && <option value="">Choose money in/out first</option>}
+                {(TYPES_FOR[edit.direction] || []).map((t) => (
                   <option key={t} value={t}>
                     {t}
                   </option>
@@ -298,7 +388,7 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
             </label>
             {edit.transaction_type === 'Transfer' ? (
               <label style={styles.label}>
-                {current.deposit > 0 ? 'Received from account' : 'Sent to account'}
+                {edit.direction === 'in' ? 'Received from account' : 'Sent to account'}
                 <select
                   value={edit.counter_account_id || ''}
                   onChange={(e) => setEdit({ ...edit, counter_account_id: e.target.value })}
@@ -314,20 +404,22 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
               </label>
             ) : (
               <label style={styles.label}>
-                Category
+                Category{flags.category ? ' (choose or type one)' : ''}
                 <input
+                  list="reconcile-categories"
                   value={edit.category || ''}
-                  placeholder="Reconciliation"
+                  placeholder={flags.category ? 'Choose a category…' : 'Reconciliation'}
                   onChange={(e) => setEdit({ ...edit, category: e.target.value })}
-                  style={styles.input}
+                  style={flagged(styles.input, flags.category && !(edit.category || '').trim())}
                 />
+                <datalist id="reconcile-categories">
+                  {categoryOptions.map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
               </label>
             )}
           </div>
-          <label style={styles.label}>
-            Notes
-            <input value={edit.notes || ''} onChange={(e) => setEdit({ ...edit, notes: e.target.value })} style={styles.input} />
-          </label>
 
           <div style={styles.actions}>
             <button type="button" style={styles.approve} disabled={busy} onClick={approve}>
@@ -423,6 +515,9 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
     </div>
   );
 };
+
+// Highlight a field the user must check.
+const flagged = (style, on) => (on ? { ...style, border: '2px solid #FBBF24', background: 'rgba(251,191,36,0.15)' } : style);
 
 const styles = {
   wrap: { color: '#fff', fontSize: '0.95rem' },

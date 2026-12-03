@@ -109,7 +109,7 @@ class ReconciliationFlowTests(TestCase):
     def test_skip_and_balance_explanation(self):
         data = self._start().data
         sid = data['id']
-        self._act(sid, self._line(data, 'Rent')['id'], 'approve')
+        self._act(sid, self._line(data, 'Rent')['id'], 'approve', {'category': 'Rent'})
         self._act(sid, self._line(data, 'Sent to Cash Box')['id'], 'approve')
         res = self._act(sid, self._line(data, 'Fee Omar')['id'], 'skip')
         bal = res.data['balance']
@@ -118,7 +118,7 @@ class ReconciliationFlowTests(TestCase):
         self.assertIn('skipped', bal['explanations'][0])
         # Reopen and approve: balance now matches.
         self._act(sid, self._line(data, 'Fee Omar')['id'], 'reopen')
-        res = self._act(sid, self._line(data, 'Fee Omar')['id'], 'approve')
+        res = self._act(sid, self._line(data, 'Fee Omar')['id'], 'approve', {'category': 'Fees'})
         self.assertTrue(res.data['balance']['matches'])
         self.assertEqual(res.data['counts']['pending'], 0)
 
@@ -158,7 +158,7 @@ class ReconciliationFlowTests(TestCase):
         data = self._start().data
         sid = data['id']
         for desc in ('Rent', 'Sent to Cash Box', 'Fee Omar'):
-            self._act(sid, self._line(data, desc)['id'], 'approve')
+            self._act(sid, self._line(data, desc)['id'], 'approve', {'category': 'Misc'})
         Transaction.objects.create(date=date(2025, 3, 20), transaction_type='Expense', amount=D('999'),
                                    category='Later', from_account=self.bank, notes='after statement')
         state = self.client.get(f'/api/ai/reconcile/{sid}/').data
@@ -191,3 +191,66 @@ class ReconciliationFlowTests(TestCase):
         self.assertEqual(res.status_code, 500)
         self.assertIn('matching it failed', res.data['error'])
         self.assertIn('ValueError: boom', res.data['error'])
+
+    # --- Unclear rows are asked about, not dropped ------------------------------
+
+    UNCLEAR = (
+        "Date,Description,Amount Received,Amount Deducted,Net Balance\n"
+        "01/03/2025,Stationery bought,4100.00,,14100.00\n"
+        "02/03/2025,Smudged row,,,14100.00\n"
+        "03/03/2025,,1300.00,,15400.00\n"
+    )
+
+    def _flags(self, line):
+        return {f['field'] for f in line['suggestion'].get('review', [])}
+
+    def test_unreadable_row_is_pending_with_amount_flag(self):
+        res = self._start(self.UNCLEAR)
+        self.assertEqual(res.status_code, 201, res.data)
+        line = self._line(res.data, 'Smudged row')
+        self.assertEqual(line['bucket'], 'unreadable')
+        self.assertEqual(line['status'], 'pending')
+        self.assertIn('amount', self._flags(line))
+        self.assertIn('category', self._flags(line))
+        blank = next(l for l in res.data['lines'] if l['description'] == '')
+        self.assertIn('description', self._flags(blank))
+
+    def test_unreadable_row_needs_amount_then_enters_it(self):
+        data = self._start(self.UNCLEAR).data
+        sid, line = data['id'], self._line(data, 'Smudged row')
+        missing = self._act(sid, line['id'], 'approve', {'category': 'Fees', 'transaction_type': 'Income'})
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn('amount', missing.data['error'])
+        res = self._act(sid, line['id'], 'approve', {
+            'category': 'Fees', 'transaction_type': 'Income', 'direction': 'in', 'amount': '2,500.50',
+            'date': '2025-03-02', 'notes': 'Fee Bilal',
+        })
+        self.assertEqual(res.status_code, 200, res.data)
+        t = Transaction.objects.get(notes='Fee Bilal')
+        self.assertEqual((t.amount, t.category, t.date), (D('2500.50'), 'Fees', date(2025, 3, 2)))
+        saved = next(l for l in res.data['lines'] if l['id'] == line['id'])
+        self.assertEqual((saved['deposit'], saved['withdrawal'], saved['status']), (2500.5, 0.0, 'approved'))
+
+    def test_flagged_category_must_be_chosen(self):
+        data = self._start(self.UNCLEAR).data
+        line = self._line(data, 'Stationery bought')
+        self.assertIn('category', self._flags(line))
+        res = self._act(data['id'], line['id'], 'approve')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('category', res.data['error'])
+        self.assertEqual(self._act(data['id'], line['id'], 'approve', {'category': 'Fees'}).status_code, 200)
+
+    def test_bad_edits_are_refused(self):
+        data = self._start(self.UNCLEAR).data
+        sid, line = data['id'], self._line(data, 'Smudged row')
+        for edits in ({'amount': 'abc', 'direction': 'in'}, {'amount': '-5', 'direction': 'in'},
+                      {'amount': '5', 'direction': 'sideways'}, {'amount': '5', 'direction': 'in', 'date': '2025-13-40'}):
+            res = self._act(sid, line['id'], 'approve', {'category': 'Fees', 'transaction_type': 'Income', **edits})
+            self.assertEqual(res.status_code, 400, edits)
+        self.assertEqual(Transaction.objects.filter(category='Fees').count(), 0)
+
+    def test_session_lists_known_categories(self):
+        Transaction.objects.create(date=date(2025, 1, 1), transaction_type='Expense', amount=D('10'),
+                                   category='Utilities', from_account=self.cash)
+        data = self._start(self.UNCLEAR).data
+        self.assertIn('Utilities', data['categories']['Expense'])

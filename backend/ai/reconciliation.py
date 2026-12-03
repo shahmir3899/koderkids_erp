@@ -7,8 +7,8 @@ Balances are never overwritten: approving a line creates an ordinary Transaction
 (whose ``save()`` moves the account balance), and the balance check only reads.
 """
 
-from datetime import timedelta
-from decimal import Decimal
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
 
 from django.db import transaction as db_transaction
@@ -20,10 +20,14 @@ from .models import ReconciliationLine, ReconciliationSession
 from .statement_matcher import (
     TOLERANCE, analyse, check_balance, system_entries_for_account,
 )
+from .statement_parser import MAX_AMOUNT
 
 ZERO = Decimal('0')
 DEFAULT_CATEGORY = 'Reconciliation'
 ADJUSTMENT_CATEGORY = 'Reconciliation Adjustment'
+# Statement rows the user decides on. 'unreadable' rows (no clear amount) are asked
+# about too, never dropped: the user enters the amount themselves.
+REVIEWABLE = ('new', 'earlier', 'unreadable')
 
 
 class ReconciliationError(Exception):
@@ -82,15 +86,61 @@ def start_session(user, account: Account, parsed: Dict[str, Any], file_name: str
     lines = []
     for i, row in enumerate(rows):
         bucket, entry = by_index.get(i, ('matched', None))
+        suggestion = {}
+        if entry:
+            suggestion = dict(entry.get('suggestion') or {})
+            suggestion['review'] = review_flags(row, bucket, suggestion)
         lines.append(ReconciliationLine(
             session=session, index=i, date=row['date'], description=row['description'][:300],
             deposit=row['deposit'], withdrawal=row['withdrawal'], balance=row['balance'],
             balance_ok=row['balance_ok'], bucket=bucket,
-            status='matched' if bucket == 'matched' else ('skipped' if bucket == 'unreadable' else 'pending'),
-            suggestion=_json_safe(entry['suggestion']) if entry else {},
+            status='matched' if bucket == 'matched' else 'pending',
+            suggestion=_json_safe(suggestion),
         ))
     ReconciliationLine.objects.bulk_create(lines)
     return session
+
+
+def review_flags(row: Dict[str, Any], bucket: str, suggestion: Dict[str, Any]) -> List[Dict[str, str]]:
+    """Fields of a statement row the user must check before it is entered."""
+    flags = []
+    if bucket == 'unreadable':
+        flags.append({'field': 'amount', 'reason': 'The amount, or whether money came in or went out, '
+                                                   'could not be read. Enter it from the statement.'})
+    elif row.get('balance_ok') is False:
+        flags.append({'field': 'amount', 'reason': 'This row does not follow the running balance, so the '
+                                                   'amount may be misread. Check it against the statement.'})
+    if not row.get('date'):
+        flags.append({'field': 'date', 'reason': 'No date was read for this row. Enter it.'})
+    elif row.get('date_inferred'):
+        flags.append({'field': 'date', 'reason': 'The date is not printed on this row; it was taken '
+                                                 'from the row above. Confirm it.'})
+    if suggestion.get('type') != 'Transfer' and not suggestion.get('category'):
+        flags.append({'field': 'category', 'reason': 'No past entry looks like this one. Choose a category.'})
+    if not (row.get('description') or '').strip():
+        flags.append({'field': 'description', 'reason': 'No description was read. Add one.'})
+    return flags
+
+
+def _parse_edit_amount(value) -> Decimal:
+    try:
+        amount = Decimal(str(value).replace(',', '').strip())
+    except (InvalidOperation, ValueError):
+        raise ReconciliationError('Enter the amount as a number, for example 25000 or 25000.50.')
+    if not amount.is_finite() or amount <= 0:
+        raise ReconciliationError('The amount must be more than zero.')
+    if amount >= MAX_AMOUNT:
+        raise ReconciliationError('That amount is too large.')
+    return amount.quantize(Decimal('0.01'))
+
+
+def _parse_edit_date(value):
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        raise ReconciliationError('Enter the date as YYYY-MM-DD.')
 
 
 def _json_safe(value):
@@ -118,22 +168,40 @@ def approve_line(session: ReconciliationSession, line_id: int, edits: Optional[D
     """
     Create the transaction for a pending line. Safe to call twice: an already
     approved line is returned unchanged, so a double click cannot duplicate it.
-    ``edits`` may set transaction_type, category, notes, counter_account_id, date.
+    ``edits`` may set transaction_type, category, notes (the description), counter_account_id,
+    date, and amount + direction ('in' / 'out') to correct a misread or unreadable amount.
     """
     _require_open(session)
     line = _line_for_update(session, line_id)
     if line.status == 'approved':
         return line
-    if line.bucket not in ('new', 'earlier') or line.status not in ('pending', 'skipped'):
+    if line.bucket not in REVIEWABLE or line.status not in ('pending', 'skipped'):
         raise ReconciliationError('This line cannot be approved.')
 
     edits = edits or {}
     suggestion = line.suggestion or {}
-    into = line.deposit > 0 and line.withdrawal == 0
-    out = line.withdrawal > 0 and line.deposit == 0
-    if not (into or out):
-        raise ReconciliationError('This line has no single clear amount.')
-    amount = line.deposit if into else line.withdrawal
+    flagged = {f.get('field') for f in suggestion.get('review') or []}
+
+    direction = edits.get('direction')
+    if direction not in (None, '', 'in', 'out'):
+        raise ReconciliationError('Choose whether the money came in or went out.')
+    if not direction:
+        if line.deposit > 0 and line.withdrawal == 0:
+            direction = 'in'
+        elif line.withdrawal > 0 and line.deposit == 0:
+            direction = 'out'
+    if edits.get('amount') not in (None, ''):
+        amount = _parse_edit_amount(edits['amount'])
+    elif direction:
+        amount = line.deposit if line.deposit > 0 and line.withdrawal == 0 else line.withdrawal
+        amount = amount if amount > 0 else None
+    else:
+        amount = None
+    if not direction or not amount:
+        raise ReconciliationError('Enter the amount and whether the money came in or went out.')
+    into, out = direction == 'in', direction == 'out'
+    # Keep the line in step with what was entered, so the balance check uses the corrected amount.
+    line.deposit, line.withdrawal = (amount, ZERO) if into else (ZERO, amount)
 
     txn_type = edits.get('transaction_type') or suggestion.get('type') or ('Income' if into else 'Expense')
     if txn_type not in ('Income', 'Expense', 'Transfer'):
@@ -141,9 +209,14 @@ def approve_line(session: ReconciliationSession, line_id: int, edits: Optional[D
     if txn_type == 'Income' and not into or txn_type == 'Expense' and not out:
         raise ReconciliationError(f'{txn_type} does not fit a line with money {"out" if out else "in"}.')
 
-    category = (edits.get('category') or suggestion.get('category') or '').strip() or DEFAULT_CATEGORY
+    chosen_category = (edits.get('category') or '').strip()
+    if txn_type != 'Transfer' and 'category' in flagged and not chosen_category:
+        raise ReconciliationError('Choose a category for this entry.')
+    category = chosen_category or (suggestion.get('category') or '').strip() or DEFAULT_CATEGORY
     notes = (edits.get('notes') if edits.get('notes') is not None else line.description) or ''
-    txn_date = edits.get('date') or line.date
+    txn_date = _parse_edit_date(edits['date']) if edits.get('date') else line.date
+    if not txn_date:
+        raise ReconciliationError('Enter the date of this entry.')
 
     fields = dict(date=txn_date, transaction_type=txn_type, amount=amount, category=category, notes=notes)
     if txn_type == 'Income':
@@ -169,7 +242,8 @@ def approve_line(session: ReconciliationSession, line_id: int, edits: Optional[D
     created = Transaction.objects.create(**fields)  # save() moves the balance
     line.transaction = created
     line.status = 'approved'
-    line.save(update_fields=['transaction', 'status'])
+    line.date = txn_date
+    line.save(update_fields=['transaction', 'status', 'deposit', 'withdrawal', 'date'])
     return line
 
 
@@ -179,7 +253,7 @@ def skip_line(session: ReconciliationSession, line_id: int) -> ReconciliationLin
     line = _line_for_update(session, line_id)
     if line.status == 'approved':
         raise ReconciliationError('This line was already approved and entered.')
-    if line.bucket not in ('new', 'earlier'):
+    if line.bucket not in REVIEWABLE:
         raise ReconciliationError('This line cannot be skipped.')
     line.status = 'skipped'
     line.save(update_fields=['status'])
@@ -191,7 +265,7 @@ def reopen_line(session: ReconciliationSession, line_id: int) -> ReconciliationL
     """Put a skipped line back to pending (an approved line is never undone here)."""
     _require_open(session)
     line = _line_for_update(session, line_id)
-    if line.status != 'skipped' or line.bucket not in ('new', 'earlier'):
+    if line.status != 'skipped' or line.bucket not in REVIEWABLE:
         raise ReconciliationError('Only a skipped line can be reopened.')
     line.status = 'pending'
     line.save(update_fields=['status'])
@@ -233,7 +307,7 @@ def _rows(lines) -> List[Dict[str, Any]]:
 def balance_status(session: ReconciliationSession) -> Dict[str, Any]:
     """Compare the statement's closing balance with the system (approved entries are already in it)."""
     lines = list(session.lines.all())
-    skipped = [l for l in lines if l.status == 'skipped' and l.bucket in ('new', 'earlier')]
+    skipped = [l for l in lines if l.status == 'skipped' and l.bucket in REVIEWABLE]
     earlier_open = [l for l in lines if l.bucket == 'earlier' and l.status != 'approved']
     system_balance = system_balance_as_of(session.account, session.period_to)
     result = check_balance(system_balance, session.statement_closing, [], _rows(skipped), _rows(earlier_open))
@@ -318,7 +392,7 @@ def serialize_session(session: ReconciliationSession) -> Dict[str, Any]:
         'matched': sum(1 for l in lines if l.bucket == 'matched'),
         'pending': sum(1 for l in lines if l.status == 'pending'),
         'approved': sum(1 for l in lines if l.status == 'approved'),
-        'skipped': sum(1 for l in lines if l.status == 'skipped' and l.bucket in ('new', 'earlier')),
+        'skipped': sum(1 for l in lines if l.status == 'skipped' and l.bucket in REVIEWABLE),
         'unreadable': sum(1 for l in lines if l.bucket == 'unreadable'),
     }
     return {
@@ -340,5 +414,18 @@ def serialize_session(session: ReconciliationSession) -> Dict[str, Any]:
             'explanations': status['explanations'], 'needs_adjustment': status['needs_adjustment'],
         },
         'adjustment_transaction_id': session.adjustment_transaction_id,
+        'categories': known_categories(),
         'lines': [serialize_line(l) for l in lines],
     }
+
+
+def known_categories() -> Dict[str, List[str]]:
+    """Categories already used in the books, to choose from when a line needs one."""
+    out: Dict[str, List[str]] = {'Income': [], 'Expense': []}
+    rows = (Transaction.objects.filter(transaction_type__in=out.keys())
+            .exclude(category__in=['', ADJUSTMENT_CATEGORY])
+            .values_list('transaction_type', 'category').distinct())
+    for txn_type, category in rows:
+        if category and category not in out[txn_type]:
+            out[txn_type].append(category)
+    return {k: sorted(v, key=str.lower) for k, v in out.items()}
