@@ -28,6 +28,7 @@ ADJUSTMENT_CATEGORY = 'Reconciliation Adjustment'
 # Statement rows the user decides on. 'unreadable' rows (no clear amount) are asked
 # about too, never dropped: the user enters the amount themselves.
 REVIEWABLE = ('new', 'earlier', 'unreadable')
+HISTORY_DAYS = 365
 
 
 class ReconciliationError(Exception):
@@ -50,6 +51,7 @@ def _statement_rows(parsed: Dict[str, Any]) -> List[Dict[str, Any]]:
             'row_no': t.get('row_no'),
             'date_inferred': t.get('date_inferred', False),
             'date_range': t.get('date_range'),
+            'amount_from_balance': t.get('amount_from_balance', False),
         }
         for t in parsed.get('transactions', [])
     ]
@@ -67,8 +69,10 @@ def start_session(user, account: Account, parsed: Dict[str, Any], file_name: str
     date_to = period.get('to') or rows[-1]['date']
 
     system = system_entries_for_account(account, date_from, date_to)
+    # Categories and schools are suggested from a year of this account's entries, not just the period.
+    history = system_entries_for_account(account, date_from - timedelta(days=HISTORY_DAYS), date_to)
     accounts = [{'id': a.id, 'name': a.account_name} for a in Account.objects.all()]
-    result = analyse(rows, system, accounts, account.id)
+    result = analyse(rows, system, accounts, account.id, history=history)
 
     mismatches = sum(1 for r in rows if r['balance_ok'] is False)
     session = ReconciliationSession.objects.create(
@@ -83,12 +87,15 @@ def start_session(user, account: Account, parsed: Dict[str, Any], file_name: str
     by_index.update({e['statement_index']: ('earlier', e) for e in result['earlier_unmatched']})
     by_index.update({e['statement_index']: ('unreadable', e) for e in result['unreadable']})
 
+    categories = system_categories()
     lines = []
     for i, row in enumerate(rows):
         bucket, entry = by_index.get(i, ('matched', None))
         suggestion = {}
         if entry:
             suggestion = dict(entry.get('suggestion') or {})
+            # Only suggest a category that exists in the system's category list.
+            suggestion['category'] = _system_spelling(suggestion.get('category'), suggestion.get('type'), categories)
             suggestion['review'] = review_flags(row, bucket, suggestion)
         lines.append(ReconciliationLine(
             session=session, index=i, date=row['date'], description=row['description'][:300],
@@ -107,6 +114,9 @@ def review_flags(row: Dict[str, Any], bucket: str, suggestion: Dict[str, Any]) -
     if bucket == 'unreadable':
         flags.append({'field': 'amount', 'reason': 'The amount, or whether money came in or went out, '
                                                    'could not be read. Enter it from the statement.'})
+    elif row.get('amount_from_balance'):
+        flags.append({'field': 'amount', 'reason': 'The amount could not be read, so it was worked out from '
+                                                   'the change in the running balance. Check it.'})
     elif row.get('balance_ok') is False:
         flags.append({'field': 'amount', 'reason': 'This row does not follow the running balance, so the '
                                                    'amount may be misread. Check it against the statement.'})
@@ -117,9 +127,31 @@ def review_flags(row: Dict[str, Any], bucket: str, suggestion: Dict[str, Any]) -
                                                  'from the row above. Confirm it.'})
     if suggestion.get('type') != 'Transfer' and not suggestion.get('category'):
         flags.append({'field': 'category', 'reason': 'No past entry looks like this one. Choose a category.'})
+    if suggestion.get('type') == 'Income' and not suggestion.get('school_id'):
+        flags.append({'field': 'school', 'reason': 'Choose the school this money came from, or "No school".'})
     if not (row.get('description') or '').strip():
         flags.append({'field': 'description', 'reason': 'No description was read. Add one.'})
     return flags
+
+
+def system_categories() -> Dict[str, List[str]]:
+    """The system's category lists (Transactions page > categories), by transaction type."""
+    from finance.models import CategoryEntry
+    out: Dict[str, List[str]] = {'Income': [], 'Expense': []}
+    for name, kind in CategoryEntry.objects.order_by('name').values_list('name', 'category_type'):
+        key = 'Income' if kind == 'income' else 'Expense'
+        if name and name not in out[key]:
+            out[key].append(name)
+    return out
+
+
+def _system_spelling(category: Optional[str], txn_type: Optional[str],
+                     categories: Dict[str, List[str]]) -> Optional[str]:
+    """``category`` as spelled in the system list for ``txn_type``, or None when it is not in it."""
+    if not category or txn_type not in categories:
+        return None
+    wanted = category.strip().lower()
+    return next((c for c in categories[txn_type] if c.lower() == wanted), None)
 
 
 def _parse_edit_amount(value) -> Decimal:
@@ -213,12 +245,36 @@ def approve_line(session: ReconciliationSession, line_id: int, edits: Optional[D
     if txn_type != 'Transfer' and 'category' in flagged and not chosen_category:
         raise ReconciliationError('Choose a category for this entry.')
     category = chosen_category or (suggestion.get('category') or '').strip() or DEFAULT_CATEGORY
+    if txn_type != 'Transfer':
+        categories = system_categories()
+        if categories[txn_type]:
+            matched_name = _system_spelling(category, txn_type, categories)
+            if not matched_name:
+                raise ReconciliationError(f'"{category}" is not one of the {txn_type.lower()} categories. '
+                                          'Choose one from the list, or add it on the Transactions page first.')
+            category = matched_name
+
+    school = None
+    if txn_type == 'Income':
+        if 'school_id' in edits:
+            school_id = edits.get('school_id')
+        elif suggestion.get('school_id'):
+            school_id = suggestion['school_id']
+        else:
+            raise ReconciliationError('Choose the school this money came from, or "No school".')
+        if school_id not in (None, '', 'none'):
+            from students.models import School
+            try:
+                school = School.objects.get(pk=int(school_id))
+            except (School.DoesNotExist, ValueError, TypeError):
+                raise ReconciliationError('That school was not found.')
     notes = (edits.get('notes') if edits.get('notes') is not None else line.description) or ''
     txn_date = _parse_edit_date(edits['date']) if edits.get('date') else line.date
     if not txn_date:
         raise ReconciliationError('Enter the date of this entry.')
 
-    fields = dict(date=txn_date, transaction_type=txn_type, amount=amount, category=category, notes=notes)
+    fields = dict(date=txn_date, transaction_type=txn_type, amount=amount, category=category, notes=notes,
+                  school=school)
     if txn_type == 'Income':
         fields['to_account'] = session.account
     elif txn_type == 'Expense':
@@ -245,7 +301,7 @@ def approve_line(session: ReconciliationSession, line_id: int, edits: Optional[D
     line.date = txn_date
     line.save(update_fields=['transaction', 'status', 'deposit', 'withdrawal', 'date'])
     if txn_type != 'Transfer':
-        learn_category(session, line, 'in' if into else 'out', category)
+        learn_category(session, line, 'in' if into else 'out', category, school)
     return line
 
 
@@ -258,7 +314,7 @@ def _line_direction(line: ReconciliationLine) -> Optional[str]:
 
 
 def learn_category(session: ReconciliationSession, approved: ReconciliationLine, direction: str,
-                   category: str) -> int:
+                   category: str, school=None) -> int:
     """
     Suggest ``category`` for pending lines that look like the one just approved, so
     the user picks a category once per kind of entry, not once per row. A suggestion
@@ -280,8 +336,12 @@ def learn_category(session: ReconciliationSession, approved: ReconciliationLine,
         suggestion.update(category=category, category_learned=True, category_score=round(score, 3))
         reason = (f'Suggested from a similar row you approved ("{approved.description[:60]}"). '
                   'Check it fits this entry.')
-        review = [f for f in suggestion.get('review') or [] if f.get('field') != 'category']
-        suggestion['review'] = review + [{'field': 'category', 'reason': reason}]
+        learned = ['category']
+        if direction == 'in' and school is not None and not suggestion.get('school_id'):
+            suggestion.update(school_id=school.id, school_name=school.name)
+            learned.append('school')
+        review = [f for f in suggestion.get('review') or [] if f.get('field') not in learned]
+        suggestion['review'] = review + [{'field': f, 'reason': reason} for f in learned]
         other.suggestion = suggestion
         updated.append(other)
     ReconciliationLine.objects.bulk_update(updated, ['suggestion'])
@@ -455,18 +515,6 @@ def serialize_session(session: ReconciliationSession) -> Dict[str, Any]:
             'explanations': status['explanations'], 'needs_adjustment': status['needs_adjustment'],
         },
         'adjustment_transaction_id': session.adjustment_transaction_id,
-        'categories': known_categories(),
         'lines': [serialize_line(l) for l in lines],
     }
 
-
-def known_categories() -> Dict[str, List[str]]:
-    """Categories already used in the books, to choose from when a line needs one."""
-    out: Dict[str, List[str]] = {'Income': [], 'Expense': []}
-    rows = (Transaction.objects.filter(transaction_type__in=out.keys())
-            .exclude(category__in=['', ADJUSTMENT_CATEGORY])
-            .values_list('transaction_type', 'category').distinct())
-    for txn_type, category in rows:
-        if category and category not in out[txn_type]:
-            out[txn_type].append(category)
-    return {k: sorted(v, key=str.lower) for k, v in out.items()}

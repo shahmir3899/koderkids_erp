@@ -51,6 +51,32 @@ class ScalarParsingTests(SimpleTestCase):
 
 
 class GridParsingTests(SimpleTestCase):
+    def test_balance_read_into_amount_column_is_repaired(self):
+        # Seen on scanned statements: the balance lands in the received column and the
+        # balance column is blank, so a row looked like it had two amounts.
+        rows = [
+            ['Date', 'Description', 'Amount Received', 'Amount Deducted', 'Net Balance'],
+            ['01/03/2025', 'Opening fee', '5,000.00', '', '105,000.00'],
+            ['02/03/2025', 'Cheque 1', '83,000.00', '22,000.00', ''],
+            ['02/03/2025', 'Cheque 2', '56,000.00', '27,000.00', ''],
+            ['03/03/2025', 'Fee Sara', '1,000.00', '', '57,000.00'],
+        ]
+        tx = parse_table(rows)['transactions']
+        self.assertEqual([(t['deposit'], t['withdrawal'], t['balance']) for t in tx[1:3]],
+                         [(D('0'), D('22000.00'), D('83000.00')), (D('0'), D('27000.00'), D('56000.00'))])
+        self.assertTrue(all(t['balance_ok'] for t in tx[1:]))
+
+    def test_missing_amount_is_worked_out_from_balance(self):
+        rows = [
+            ['Date', 'Description', 'Amount Received', 'Amount Deducted', 'Net Balance'],
+            ['01/03/2025', 'Fee Ali', '5,000.00', '', '105,000.00'],
+            ['02/03/2025', 'Smudged', '', '', '101,500.00'],
+            ['03/03/2025', 'Fee Sara', '1,000.00', '', '102,500.00'],
+        ]
+        smudged = parse_table(rows)['transactions'][1]
+        self.assertEqual((smudged['deposit'], smudged['withdrawal']), (D('0'), D('3500.00')))
+        self.assertTrue(smudged['amount_from_balance'])
+
     def test_blank_columns_and_header(self):
         rows = [
             ['ABC Bank', '', '', '', ''],

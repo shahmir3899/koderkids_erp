@@ -118,7 +118,7 @@ class ReconciliationFlowTests(TestCase):
         self.assertIn('skipped', bal['explanations'][0])
         # Reopen and approve: balance now matches.
         self._act(sid, self._line(data, 'Fee Omar')['id'], 'reopen')
-        res = self._act(sid, self._line(data, 'Fee Omar')['id'], 'approve', {'category': 'Fees'})
+        res = self._act(sid, self._line(data, 'Fee Omar')['id'], 'approve', {'category': 'Fees', 'school_id': None})
         self.assertTrue(res.data['balance']['matches'])
         self.assertEqual(res.data['counts']['pending'], 0)
 
@@ -158,7 +158,7 @@ class ReconciliationFlowTests(TestCase):
         data = self._start().data
         sid = data['id']
         for desc in ('Rent', 'Sent to Cash Box', 'Fee Omar'):
-            self._act(sid, self._line(data, desc)['id'], 'approve', {'category': 'Misc'})
+            self._act(sid, self._line(data, desc)['id'], 'approve', {'category': 'Misc', 'school_id': None})
         Transaction.objects.create(date=date(2025, 3, 20), transaction_type='Expense', amount=D('999'),
                                    category='Later', from_account=self.bank, notes='after statement')
         state = self.client.get(f'/api/ai/reconcile/{sid}/').data
@@ -223,7 +223,7 @@ class ReconciliationFlowTests(TestCase):
         self.assertIn('amount', missing.data['error'])
         res = self._act(sid, line['id'], 'approve', {
             'category': 'Fees', 'transaction_type': 'Income', 'direction': 'in', 'amount': '2,500.50',
-            'date': '2025-03-02', 'notes': 'Fee Bilal',
+            'date': '2025-03-02', 'notes': 'Fee Bilal', 'school_id': None,
         })
         self.assertEqual(res.status_code, 200, res.data)
         t = Transaction.objects.get(notes='Fee Bilal')
@@ -235,10 +235,11 @@ class ReconciliationFlowTests(TestCase):
         data = self._start(self.UNCLEAR).data
         line = self._line(data, 'Stationery bought')
         self.assertIn('category', self._flags(line))
-        res = self._act(data['id'], line['id'], 'approve')
+        res = self._act(data['id'], line['id'], 'approve', {'school_id': None})
         self.assertEqual(res.status_code, 400)
         self.assertIn('category', res.data['error'])
-        self.assertEqual(self._act(data['id'], line['id'], 'approve', {'category': 'Fees'}).status_code, 200)
+        self.assertEqual(self._act(data['id'], line['id'], 'approve',
+                                   {'category': 'Fees', 'school_id': None}).status_code, 200)
 
     def test_bad_edits_are_refused(self):
         data = self._start(self.UNCLEAR).data
@@ -249,11 +250,34 @@ class ReconciliationFlowTests(TestCase):
             self.assertEqual(res.status_code, 400, edits)
         self.assertEqual(Transaction.objects.filter(category='Fees').count(), 0)
 
-    def test_session_lists_known_categories(self):
-        Transaction.objects.create(date=date(2025, 1, 1), transaction_type='Expense', amount=D('10'),
-                                   category='Utilities', from_account=self.cash)
+    def test_categories_must_come_from_system_list(self):
+        from finance.models import CategoryEntry
+        CategoryEntry.objects.create(name='Fees', category_type='income')
+        CategoryEntry.objects.create(name='Salaries', category_type='expense')
         data = self._start(self.UNCLEAR).data
-        self.assertIn('Utilities', data['categories']['Expense'])
+        line = self._line(data, 'Stationery bought')
+        res = self._act(data['id'], line['id'], 'approve', {'category': 'Snacks', 'school_id': None})
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('not one of the income categories', res.data['error'])
+        # An expense category does not fit money in either; the system spelling is used.
+        self.assertEqual(self._act(data['id'], line['id'], 'approve',
+                                   {'category': 'Salaries', 'school_id': None}).status_code, 400)
+        self.assertEqual(self._act(data['id'], line['id'], 'approve',
+                                   {'category': 'fees', 'school_id': None}).status_code, 200)
+        self.assertEqual(Transaction.objects.get(notes='Stationery bought').category, 'Fees')
+
+    def test_income_asks_for_school_and_saves_it(self):
+        from students.models import School
+        school = School.objects.create(name='Green Valley School')
+        data = self._start(self.UNCLEAR).data
+        line = self._line(data, 'Stationery bought')
+        self.assertIn('school', self._flags(line))
+        res = self._act(data['id'], line['id'], 'approve', {'category': 'Fees'})
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('school', res.data['error'])
+        res = self._act(data['id'], line['id'], 'approve', {'category': 'Fees', 'school_id': school.id})
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(Transaction.objects.get(notes='Stationery bought').school, school)
 
     # --- Categories learned while reviewing --------------------------------------
 
@@ -306,3 +330,26 @@ class ReconciliationFlowTests(TestCase):
                                         'out', 'Salaries'), 0)
         target.refresh_from_db()
         self.assertEqual(target.suggestion['category'], 'Old')
+
+    def test_school_comes_from_history_and_is_learned(self):
+        from students.models import School
+        green = School.objects.create(name='Green Valley School')
+        Transaction.objects.create(date=date(2025, 2, 1), transaction_type='Income', amount=D('4000'),
+                                   category='Fee', to_account=self.bank, school=green,
+                                   notes='Raast PTP From 2222 Green Valley fees')
+        statement = (
+            "Date,Description,Amount Received,Amount Deducted,Net Balance\n"
+            "10/03/2025,Raast PTP From 2222 Green Valley fees,4100.00,,18100.00\n"
+            "11/03/2025,IBFT From 1LINK From 3333 # 745528931 ATM W/D,900.00,,19000.00\n"
+            "12/03/2025,IBFT From 1LINK From 3333 # 741809752 ATM W/D,700.00,,19700.00\n"
+        )
+        data = self._start(statement).data
+        hist = self._line(data, 'Raast PTP From 2222 Green Valley fees')
+        self.assertEqual(hist['suggestion']['school_id'], green.id)
+        self.assertNotIn('school', self._flags(hist))
+        # Approving one IBFT row with a school pre-fills it on the similar one.
+        first = self._line(data, 'IBFT From 1LINK From 3333 # 745528931 ATM W/D')
+        res = self._act(data['id'], first['id'], 'approve', {'category': 'Fee', 'school_id': green.id})
+        self.assertEqual(res.status_code, 200, res.data)
+        other = next(l for l in res.data['lines'] if l['description'].endswith('741809752 ATM W/D'))
+        self.assertEqual((other['suggestion']['category'], other['suggestion']['school_id']), ('Fee', green.id))

@@ -31,25 +31,34 @@ const session = (lines) => ({
   counts: { matched: 0, pending: 1, approved: 0, skipped: 0, unreadable: 1 },
   balance: { system_balance: 0, statement_closing: 14100, difference: 14100, matches: false, explanations: [], needs_adjustment: false },
   adjustment_transaction_id: null,
-  categories: { Income: ['Fees', 'Donations'], Expense: ['Rent'] },
   lines,
 });
 
-const start = async (lines) => {
+const start = async (lines, response = null) => {
   service.getOpenReconciliation.mockResolvedValue({ ok: true, data: null });
   service.startReconciliation.mockResolvedValue({ ok: true, data: session(lines) });
-  service.reconcileLineAction.mockResolvedValue({ ok: true, data: session(lines) });
-  const { container } = render(<ReconciliationWizard accounts={[{ id: 3, account_name: 'Bank Islami' }]} />);
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: '3' } });
+  service.reconcileLineAction.mockReset();
+  service.reconcileLineAction.mockResolvedValue({ ok: true, data: session(response || lines) });
+  const { container } = render(
+    <ReconciliationWizard
+      accounts={[{ id: 3, account_name: 'Bank Islami' }]}
+      schools={[{ id: 11, name: 'Green Valley School' }]}
+      incomeCategories={['Fees', 'Donations']}
+      expenseCategories={['Salaries', 'Rent']}
+    />
+  );
+  fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '3' } });
   const file = new File(['x'], 's.pdf', { type: 'application/pdf' });
   fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [file] } });
   fireEvent.click(screen.getByText('Read statement'));
-  await screen.findByText('Please check before approving:');
+  await screen.findByText(/Entry \d+ of \d+/);
   return container;
 };
 
+const select = (label) => screen.getByLabelText(label);
+
 test('an unreadable row is shown with reasons and can be completed by hand', async () => {
-  const container = await start([line()]);
+  await start([line()]);
   expect(screen.getByText(/The amount could not be read/)).toBeInTheDocument();
   expect(screen.getByText('Amount needed')).toBeInTheDocument();
 
@@ -58,34 +67,70 @@ test('an unreadable row is shown with reasons and can be completed by hand', asy
   expect(await screen.findByText('Choose whether the money came in or went out.')).toBeInTheDocument();
   expect(service.reconcileLineAction).not.toHaveBeenCalled();
 
-  fireEvent.change(screen.getByDisplayValue('Choose…'), { target: { value: 'in' } });
+  fireEvent.change(select('Money'), { target: { value: 'in' } });
   fireEvent.change(screen.getByPlaceholderText('e.g. 25000'), { target: { value: '2,500.50' } });
   fireEvent.click(screen.getByText(/Approve/));
   expect(await screen.findByText('Choose a category for this entry.')).toBeInTheDocument();
 
-  // Known categories for the chosen type are offered.
-  const options = [...container.querySelectorAll('#reconcile-categories option')].map((o) => o.value);
-  expect(options).toEqual(['Fees', 'Donations']);
+  // Only the system's income categories are offered for money in.
+  const options = [...select('Category').querySelectorAll('option')].map((o) => o.value);
+  expect(options).toEqual(['', 'Fees', 'Donations']);
+  fireEvent.change(select('Category'), { target: { value: 'Fees' } });
 
-  fireEvent.change(screen.getByPlaceholderText('Choose a category…'), { target: { value: 'Fees' } });
+  // Money in needs a school (or an explicit "No school").
+  fireEvent.click(screen.getByText(/Approve/));
+  expect(await screen.findByText('Choose the school this money came from, or "No school".')).toBeInTheDocument();
+  fireEvent.change(select('School'), { target: { value: '11' } });
+
   fireEvent.change(screen.getByPlaceholderText('What was this payment for?'), { target: { value: 'Fee Bilal' } });
   fireEvent.click(screen.getByText(/Approve/));
   await waitFor(() => expect(service.reconcileLineAction).toHaveBeenCalled());
   expect(service.reconcileLineAction).toHaveBeenCalledWith(7, 1, 'approve', expect.objectContaining({
     direction: 'in', amount: '2500.5', transaction_type: 'Income', category: 'Fees', notes: 'Fee Bilal',
-    date: '2026-03-02',
+    date: '2026-03-02', school_id: 11,
   }));
 });
 
-test('a clear row is prefilled and approves without extra input', async () => {
+test('a clear expense row is prefilled and approves without extra input', async () => {
   await start([line({
-    description: 'Fee Ali', deposit: 5000, bucket: 'new',
-    suggestion: { type: 'Income', category: 'Fees', review: [{ field: 'date', reason: 'Confirm the date.' }] },
+    description: 'Inward Clearing CHQ', withdrawal: 30000, bucket: 'new',
+    suggestion: { type: 'Expense', category: 'Salaries', review: [] },
   })]);
-  expect(screen.getByDisplayValue('5000')).toBeInTheDocument();
-  expect(screen.getByDisplayValue('Fees')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('30000')).toBeInTheDocument();
+  expect(select('Category').value).toBe('Salaries');
+  expect(screen.queryByLabelText('School')).toBeNull();
   fireEvent.click(screen.getByText(/Approve/));
-  await waitFor(() => expect(service.reconcileLineAction).toHaveBeenCalledWith(
-    7, 1, 'approve', expect.objectContaining({ direction: 'in', amount: '5000', category: 'Fees' })
-  ));
+  await waitFor(() => expect(service.reconcileLineAction).toHaveBeenCalled());
+  const body = service.reconcileLineAction.mock.calls[0][3];
+  expect(body).toMatchObject({ direction: 'out', amount: '30000', category: 'Salaries' });
+  expect(body).not.toHaveProperty('school_id');
+});
+
+test('rows after the last entry in the books come first, and Back/Next move between entries', async () => {
+  const earlier = line({ id: 1, index: 0, description: 'Before sync', deposit: 500, bucket: 'earlier',
+    suggestion: { type: 'Income', category: 'Fees', school_id: 11, review: [] } });
+  const entered = line({ id: 2, index: 1, description: 'Already entered', withdrawal: 900, bucket: 'new',
+    status: 'approved', suggestion: { review: [] } });
+  const next = line({ id: 3, index: 2, description: 'Waiting row', withdrawal: 700, bucket: 'new',
+    suggestion: { type: 'Expense', category: 'Rent', review: [] } });
+  await start([earlier, entered, next]);
+
+  // Opens on the first row after the sync point that still needs review.
+  expect(screen.getByText('Entry 2 of 3')).toBeInTheDocument();
+  expect(screen.getByDisplayValue('Waiting row')).toBeInTheDocument();
+
+  // Back shows the row that was already entered, read-only.
+  fireEvent.click(screen.getByText('← Back'));
+  expect(screen.getByText('Entry 1 of 3')).toBeInTheDocument();
+  expect(screen.getByText('Already entered')).toBeInTheDocument();
+  expect(screen.getByText(/Already entered in your books/)).toBeInTheDocument();
+  expect(screen.queryByText(/Approve/)).toBeNull();
+  expect(screen.getByText('← Back')).toBeDisabled();
+
+  // Next twice reaches the row from before the sync point, which comes last.
+  fireEvent.click(screen.getByText('Next →'));
+  fireEvent.click(screen.getByText('Next →'));
+  expect(screen.getByText('Entry 3 of 3')).toBeInTheDocument();
+  expect(screen.getByText('Before the last entry in your books')).toBeInTheDocument();
+  expect(select('School').value).toBe('11');
 });

@@ -28,7 +28,13 @@ const lineAmount = (l) => {
   return d === 'in' ? String(l.deposit) : d === 'out' ? String(l.withdrawal) : '';
 };
 
-export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
+export const ReconciliationWizard = ({
+  accounts = [],
+  schools = [],
+  incomeCategories = [],
+  expenseCategories = [],
+  onRefresh,
+}) => {
   const [accountId, setAccountId] = useState('');
   const [file, setFile] = useState(null);
   const [session, setSession] = useState(null);
@@ -37,18 +43,29 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
   const [error, setError] = useState('');
   const [showSkipped, setShowSkipped] = useState(false);
   const [edit, setEdit] = useState({});
+  const [viewId, setViewId] = useState(null); // a line picked with Back/Next; null = next to review
   const [confirmText, setConfirmText] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const fileInput = useRef(null);
 
   // ---- derived -----------------------------------------------------------
   const lines = useMemo(() => session?.lines || [], [session]);
-  const pending = useMemo(() => lines.filter((l) => l.status === 'pending'), [lines]);
+  // Review order: rows after the last entry already in the books come first;
+  // rows from before that point (bucket 'earlier') come last.
+  const reviewList = useMemo(() => {
+    const own = lines.filter((l) => l.status !== 'matched');
+    return [...own.filter((l) => l.bucket !== 'earlier'), ...own.filter((l) => l.bucket === 'earlier')];
+  }, [lines]);
   const skipped = useMemo(
     () => lines.filter((l) => l.status === 'skipped' && REVIEWABLE.includes(l.bucket)),
     [lines]
   );
-  const current = pending[0] || null;
+  const current = useMemo(
+    () => (viewId && reviewList.find((l) => l.id === viewId)) || reviewList.find((l) => l.status === 'pending') || null,
+    [viewId, reviewList]
+  );
+  const position = current ? reviewList.findIndex((l) => l.id === current.id) : -1;
+  const isPending = current?.status === 'pending';
   // Fields of the current line the user must check, e.g. {amount: 'reason', category: 'reason'}.
   const flags = useMemo(() => {
     const out = {};
@@ -58,8 +75,8 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
     return out;
   }, [current]);
   const categoryOptions = useMemo(
-    () => (session?.categories && session.categories[edit.transaction_type]) || [],
-    [session, edit.transaction_type]
+    () => (edit.transaction_type === 'Income' ? incomeCategories : edit.transaction_type === 'Expense' ? expenseCategories : []),
+    [edit.transaction_type, incomeCategories, expenseCategories]
   );
   const otherAccounts = useMemo(
     () => accounts.filter((a) => !session || a.id !== session.account.id),
@@ -76,6 +93,7 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
       amount: lineAmount(current),
       transaction_type: s.type || (direction === 'in' ? 'Income' : direction === 'out' ? 'Expense' : ''),
       category: s.category || '',
+      school: s.school_id ? String(s.school_id) : '',
       notes: current.description || '',
       counter_account_id: s.counter_account_id || '',
       date: current.date || '',
@@ -104,6 +122,7 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
     setBusy(false);
     if (!res.ok) return setError(res.error);
     setSession(res.data);
+    setViewId(null);
     setFile(null);
   };
 
@@ -116,13 +135,23 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
       setBusy(false);
       if (!res.ok) return setError(res.error);
       setSession(res.data);
+      // After a decision move on to the next line to review; after "review again" stay on it.
+      if (action !== 'reopen') setViewId(null);
       if (action === 'approve' && onRefresh) onRefresh();
     },
     [session, busy, onRefresh]
   );
 
+  const go = (step) => {
+    const next = reviewList[position + step];
+    if (next) {
+      setError('');
+      setViewId(next.id);
+    }
+  };
+
   const approve = useCallback(() => {
-    if (!current) return;
+    if (!current || !isPending) return;
     const amount = Number(String(edit.amount || '').replace(/,/g, ''));
     if (!edit.direction) return setError('Choose whether the money came in or went out.');
     if (!(amount > 0)) return setError('Enter the amount from the statement.');
@@ -131,8 +160,11 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
     if (edit.transaction_type === 'Transfer' && !edit.counter_account_id) {
       return setError('Choose the other account for this transfer.');
     }
-    if (edit.transaction_type !== 'Transfer' && flags.category && !(edit.category || '').trim()) {
+    if (edit.transaction_type !== 'Transfer' && !categoryOptions.includes(edit.category)) {
       return setError('Choose a category for this entry.');
+    }
+    if (edit.transaction_type === 'Income' && !edit.school) {
+      return setError('Choose the school this money came from, or "No school".');
     }
     act(current, 'approve', {
       direction: edit.direction,
@@ -142,8 +174,11 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
       notes: edit.notes,
       date: edit.date,
       counter_account_id: edit.counter_account_id ? Number(edit.counter_account_id) : undefined,
+      ...(edit.transaction_type === 'Income'
+        ? { school_id: edit.school === 'none' ? null : Number(edit.school) }
+        : {}),
     });
-  }, [current, edit, flags, act]);
+  }, [current, isPending, edit, categoryOptions, act]);
 
   // Money in/out decides which types fit; keep the type valid when it changes.
   const setDirection = (direction) => {
@@ -151,15 +186,15 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
     const type = allowed.includes(edit.transaction_type)
       ? edit.transaction_type
       : direction === 'in' ? 'Income' : direction === 'out' ? 'Expense' : '';
-    setEdit({ ...edit, direction, transaction_type: type });
+    setEdit({ ...edit, direction, transaction_type: type, category: type === edit.transaction_type ? edit.category : '' });
   };
 
-  const skip = useCallback(() => current && act(current, 'skip'), [current, act]);
+  const skip = useCallback(() => current && isPending && act(current, 'skip'), [current, isPending, act]);
 
   // Keyboard: A = approve, S = skip (ignored while typing in a field).
   useEffect(() => {
     const onKey = (e) => {
-      if (!current || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!current || !isPending || e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = (e.target.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
       if (e.key === 'a' || e.key === 'A') approve();
@@ -167,7 +202,7 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [current, approve, skip]);
+  }, [current, isPending, approve, skip]);
 
   const handleAdjust = async () => {
     setBusy(true);
@@ -293,13 +328,55 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
       {current ? (
         <div style={styles.card}>
           <div style={styles.cardTop}>
+            <button type="button" style={styles.small} disabled={busy || position <= 0} onClick={() => go(-1)}>
+              ← Back
+            </button>
             <span style={styles.muted}>
-              Entry {lines.filter((l) => l.status !== 'matched').findIndex((l) => l.id === current.id) + 1} of{' '}
-              {lines.filter((l) => l.status !== 'matched').length}
+              Entry {position + 1} of {reviewList.length}
             </span>
-            {current.bucket === 'earlier' && <span style={styles.tag}>Before the sync point</span>}
+            <button
+              type="button"
+              style={styles.small}
+              disabled={busy || position >= reviewList.length - 1}
+              onClick={() => go(1)}
+            >
+              Next →
+            </button>
+          </div>
+          <div style={{ ...styles.cardTop, justifyContent: 'flex-start', marginTop: 6 }}>
+            {current.status === 'approved' && <span style={{ ...styles.tag, background: '#065F46' }}>Entered</span>}
+            {current.status === 'skipped' && <span style={{ ...styles.tag, background: '#374151' }}>Skipped</span>}
+            {current.bucket === 'earlier' && <span style={styles.tag}>Before the last entry in your books</span>}
             {current.balance_ok === false && <span style={{ ...styles.tag, background: '#991B1B' }}>Balance mismatch</span>}
           </div>
+
+          {!isPending ? (
+            <div style={{ marginTop: 10 }}>
+              <div style={styles.date}>{current.date}</div>
+              <div style={styles.desc}>{current.description || '(no description)'}</div>
+              <div style={{ ...styles.amount, color: current.deposit > 0 ? '#6EE7B7' : '#FCA5A5' }}>
+                {current.deposit > 0 ? '+ ' : '− '}
+                {money(current.deposit > 0 ? current.deposit : current.withdrawal)}
+              </div>
+              {current.status === 'approved' ? (
+                <p style={styles.hint}>
+                  Already entered in your books. To change it, edit the transaction on the Transactions page.
+                </p>
+              ) : (
+                <button type="button" style={styles.primary} disabled={busy} onClick={() => act(current, 'reopen')}>
+                  Review again
+                </button>
+              )}
+              {reviewList.some((l) => l.status === 'pending') && (
+                <div style={{ marginTop: 10 }}>
+                  <button type="button" style={styles.link} onClick={() => setViewId(null)}>
+                    Go to the next entry waiting for review
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+          <>
           {Object.keys(flags).length > 0 && (
             <div style={styles.notice}>
               <strong>Please check before approving:</strong>
@@ -404,22 +481,46 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
               </label>
             ) : (
               <label style={styles.label}>
-                Category{flags.category ? ' (choose or type one)' : ''}
-                <input
-                  list="reconcile-categories"
-                  value={edit.category || ''}
-                  placeholder={flags.category ? 'Choose a category…' : 'Reconciliation'}
+                Category
+                <select
+                  value={categoryOptions.includes(edit.category) ? edit.category : ''}
+                  disabled={!edit.transaction_type}
                   onChange={(e) => setEdit({ ...edit, category: e.target.value })}
-                  style={flagged(styles.input, flags.category && !(edit.category || '').trim())}
-                />
-                <datalist id="reconcile-categories">
+                  style={flagged(styles.input, !categoryOptions.includes(edit.category))}
+                >
+                  <option value="">Choose a category…</option>
                   {categoryOptions.map((c) => (
-                    <option key={c} value={c} />
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
                   ))}
-                </datalist>
+                </select>
+              </label>
+            )}
+            {edit.transaction_type === 'Income' && (
+              <label style={styles.label}>
+                School
+                <select
+                  value={edit.school || ''}
+                  onChange={(e) => setEdit({ ...edit, school: e.target.value })}
+                  style={flagged(styles.input, !edit.school)}
+                >
+                  <option value="">Choose a school…</option>
+                  <option value="none">No school</option>
+                  {schools.map((sc) => (
+                    <option key={sc.id} value={String(sc.id)}>
+                      {sc.name}
+                    </option>
+                  ))}
+                </select>
               </label>
             )}
           </div>
+          {edit.transaction_type && edit.transaction_type !== 'Transfer' && categoryOptions.length === 0 && (
+            <p style={styles.hint}>
+              No {edit.transaction_type.toLowerCase()} categories exist yet. Add them on the Transactions page first.
+            </p>
+          )}
 
           <div style={styles.actions}>
             <button type="button" style={styles.approve} disabled={busy} onClick={approve}>
@@ -429,6 +530,8 @@ export const ReconciliationWizard = ({ accounts = [], onRefresh }) => {
               Skip <kbd style={styles.kbd}>S</kbd>
             </button>
           </div>
+          </>
+          )}
         </div>
       ) : (
         <div style={styles.card}>

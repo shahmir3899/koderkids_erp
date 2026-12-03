@@ -138,6 +138,12 @@ def find_anchor(statement: List[Dict[str, Any]], matched: Dict[int, int],
 
 def suggest_category(description: str, direction: str, system: List[Dict[str, Any]]) -> Optional[str]:
     """Category of the most similar past entry in the same direction, if similar enough."""
+    best = similar_entry(description, direction, system)
+    return best['category'] if best else None
+
+
+def similar_entry(description: str, direction: str, system: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The most similar past entry in the same direction that has a category, if similar enough."""
     best_score, best = 0.0, None
     for entry in system:
         if entry['direction'] != direction or not entry.get('category'):
@@ -146,7 +152,7 @@ def suggest_category(description: str, direction: str, system: List[Dict[str, An
         if score > best_score:
             best_score, best = score, entry
     if best and best_score >= CATEGORY_MIN_SIMILARITY:
-        return best['category']
+        return best
     return None
 
 
@@ -173,7 +179,8 @@ def suggest_type(row: Dict[str, Any], accounts: List[Dict[str, Any]], this_accou
 
 def analyse(statement: List[Dict[str, Any]], system: List[Dict[str, Any]],
             accounts: Optional[List[Dict[str, Any]]] = None,
-            this_account_id: Optional[int] = None) -> Dict[str, Any]:
+            this_account_id: Optional[int] = None,
+            history: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """
     Compare a chronological statement with the system's entries for one account.
 
@@ -185,6 +192,7 @@ def analyse(statement: List[Dict[str, Any]], system: List[Dict[str, Any]],
       unreadable                   rows with neither/both amounts (cannot be entered)
     """
     accounts = accounts or []
+    history = system if history is None else history   # past entries to suggest categories from
     matched = match_rows(statement, system)
     anchor = find_anchor(statement, matched, len(system))
 
@@ -196,6 +204,7 @@ def analyse(statement: List[Dict[str, Any]], system: List[Dict[str, Any]],
         if direction is None:
             unreadable.append({**row, 'statement_index': si})
             continue
+        past = similar_entry(row['description'], direction, history)
         entry = {
             **row,
             'statement_index': si,
@@ -203,7 +212,9 @@ def analyse(statement: List[Dict[str, Any]], system: List[Dict[str, Any]],
             'amount': _amount(row),
             'suggestion': {
                 **suggest_type(row, accounts, this_account_id),
-                'category': suggest_category(row['description'], direction, system),
+                'category': past['category'] if past else None,
+                **({'school_id': past['school_id'], 'school_name': past.get('school_name')}
+                   if past and direction == 'in' and past.get('school_id') else {}),
                 **({'date_inferred': True,
                     'date_min': row['date_range'][0].isoformat() if row.get('date_range') else None,
                     'date_max': row['date_range'][1].isoformat() if row.get('date_range') else None}
@@ -282,7 +293,7 @@ def system_entries_for_account(account, date_from=None, date_to=None, pad_days: 
     from finance.models import Transaction
 
     qs = Transaction.objects.filter(Q(from_account=account) | Q(to_account=account)).select_related(
-        'from_account', 'to_account')
+        'from_account', 'to_account', 'school')
     if date_from:
         qs = qs.filter(date__gte=date_from - timedelta(days=pad_days))
     if date_to:
@@ -298,5 +309,7 @@ def system_entries_for_account(account, date_from=None, date_to=None, pad_days: 
             'type': t.transaction_type, 'category': t.category, 'notes': t.notes,
             'counter_account_id': counter.id if counter else None,
             'counter_account_name': counter.account_name if counter else None,
+            'school_id': t.school_id,
+            'school_name': t.school.name if t.school else None,
         })
     return entries

@@ -642,6 +642,9 @@ function TransactionsPage() {
               {agentTab === 'guided' ? (
                 <ReconciliationWizard
                   accounts={accounts}
+                  schools={schools}
+                  incomeCategories={incomeCategories}
+                  expenseCategories={expenseCategories}
                   onRefresh={() => {
                     queryClient.invalidateQueries({ queryKey: transactionKeys.all });
                     queryClient.invalidateQueries({ queryKey: ['accounts'] });

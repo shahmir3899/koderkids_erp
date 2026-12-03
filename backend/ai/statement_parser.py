@@ -594,6 +594,8 @@ def _verify_chain(rows: List[Dict[str, Any]], opening_hint: Optional[Decimal] = 
         if r.get('needs_direction'):
             known, drift = r['balance'], ZERO
             continue
+        if known is not None:
+            _repair_from_balance(r, known + drift)
         if r['balance'] is None:
             # The balance cell was not read; carry this row's movement into the next check.
             r.setdefault('balance_ok', None)
@@ -619,6 +621,35 @@ def _verify_chain(rows: List[Dict[str, Any]], opening_hint: Optional[Decimal] = 
         else:
             mismatches += 1
     return verified, mismatches, flipped
+
+
+def _repair_from_balance(r: Dict[str, Any], prev: Decimal) -> None:
+    """
+    Fix two misreads using the balance before this row (``prev``):
+
+    - The balance was read into an amount column, leaving the balance empty
+      (scans: received 302,790 / deducted 22,000 / balance blank). One of the two
+      numbers is the balance when ``prev`` moved by the other one to reach it.
+    - No amount was read but the balance was: the amount is the balance move.
+      Marked ``amount_from_balance`` so the user confirms it.
+    """
+    dep, wd, bal = r['deposit'], r['withdrawal'], r['balance']
+    if bal is None and dep and wd:
+        if abs(prev - wd - dep) <= TOLERANCE:
+            r['balance'], r['deposit'] = dep, ZERO
+            r['balance_repaired'] = True
+        elif abs(prev + dep - wd) <= TOLERANCE:
+            r['balance'], r['withdrawal'] = wd, ZERO
+            r['balance_repaired'] = True
+        return
+    if bal is not None and not dep and not wd:
+        move = bal - prev
+        if abs(move) > TOLERANCE:
+            if move > 0:
+                r['deposit'] = move
+            else:
+                r['withdrawal'] = -move
+            r['amount_from_balance'] = True
 
 
 def chain_mismatches(rows: List[Dict[str, Any]]):
