@@ -18,7 +18,7 @@ from finance.models import Account, Transaction
 
 from .models import ReconciliationLine, ReconciliationSession
 from .statement_matcher import (
-    TOLERANCE, analyse, check_balance, system_entries_for_account,
+    CATEGORY_MIN_SIMILARITY, TOLERANCE, _similarity, analyse, check_balance, system_entries_for_account,
 )
 from .statement_parser import MAX_AMOUNT
 
@@ -244,7 +244,48 @@ def approve_line(session: ReconciliationSession, line_id: int, edits: Optional[D
     line.status = 'approved'
     line.date = txn_date
     line.save(update_fields=['transaction', 'status', 'deposit', 'withdrawal', 'date'])
+    if txn_type != 'Transfer':
+        learn_category(session, line, 'in' if into else 'out', category)
     return line
+
+
+def _line_direction(line: ReconciliationLine) -> Optional[str]:
+    if line.deposit > 0 and line.withdrawal == 0:
+        return 'in'
+    if line.withdrawal > 0 and line.deposit == 0:
+        return 'out'
+    return None
+
+
+def learn_category(session: ReconciliationSession, approved: ReconciliationLine, direction: str,
+                   category: str) -> int:
+    """
+    Suggest ``category`` for pending lines that look like the one just approved, so
+    the user picks a category once per kind of entry, not once per row. A suggestion
+    from the books' own history is kept; a learned one is replaced only by a closer
+    match. The line stays flagged, so the user still confirms it. Returns lines updated.
+    """
+    if not category or category == DEFAULT_CATEGORY:
+        return 0
+    updated = []
+    for other in session.lines.filter(status='pending').exclude(pk=approved.pk):
+        suggestion = dict(other.suggestion or {})
+        if suggestion.get('type') == 'Transfer' or _line_direction(other) != direction:
+            continue
+        if suggestion.get('category') and not suggestion.get('category_learned'):
+            continue
+        score = _similarity(approved.description, other.description)
+        if score < CATEGORY_MIN_SIMILARITY or score <= suggestion.get('category_score', 0):
+            continue
+        suggestion.update(category=category, category_learned=True, category_score=round(score, 3))
+        reason = (f'Suggested from a similar row you approved ("{approved.description[:60]}"). '
+                  'Check it fits this entry.')
+        review = [f for f in suggestion.get('review') or [] if f.get('field') != 'category']
+        suggestion['review'] = review + [{'field': 'category', 'reason': reason}]
+        other.suggestion = suggestion
+        updated.append(other)
+    ReconciliationLine.objects.bulk_update(updated, ['suggestion'])
+    return len(updated)
 
 
 @db_transaction.atomic

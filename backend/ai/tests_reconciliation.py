@@ -254,3 +254,55 @@ class ReconciliationFlowTests(TestCase):
                                    category='Utilities', from_account=self.cash)
         data = self._start(self.UNCLEAR).data
         self.assertIn('Utilities', data['categories']['Expense'])
+
+    # --- Categories learned while reviewing --------------------------------------
+
+    CHEQUES = (
+        "Date,Description,Amount Received,Amount Deducted,Net Balance\n"
+        "05/03/2025,Inward Clearing To 1111 # 2297905 CHQ 0001,,3000.00,11000.00\n"
+        "06/03/2025,Inward Clearing To 1111 # 2297906 CHQ 0002,,2500.00,8500.00\n"
+        "07/03/2025,Raast PTP From 2222 # 39572809 Raast From parent,1200.00,,9700.00\n"
+        "08/03/2025,Inward Clearing To 1111 # 2399537 CHQ 0003,1800.00,,11500.00\n"
+    )
+
+    def test_category_is_learned_for_similar_pending_rows(self):
+        data = self._start(self.CHEQUES).data
+        sid = data['id']
+        first = self._line(data, 'Inward Clearing To 1111 # 2297905 CHQ 0001')
+        res = self._act(sid, first['id'], 'approve', {'category': 'Salaries'})
+        self.assertEqual(res.status_code, 200, res.data)
+        by_desc = {l['description']: l for l in res.data['lines']}
+        similar = by_desc['Inward Clearing To 1111 # 2297906 CHQ 0002']['suggestion']
+        self.assertEqual(similar['category'], 'Salaries')
+        self.assertTrue(similar['category_learned'])
+        # Still flagged, so the user confirms it, with a reason naming where it came from.
+        reason = next(f['reason'] for f in similar['review'] if f['field'] == 'category')
+        self.assertIn('similar row you approved', reason)
+        # A different kind of entry, and money going the other way, are left alone.
+        self.assertFalse(by_desc['Raast PTP From 2222 # 39572809 Raast From parent']['suggestion'].get('category'))
+        self.assertFalse(by_desc['Inward Clearing To 1111 # 2399537 CHQ 0003']['suggestion'].get('category'))
+        # The screen prefills the learned category, so approving just sends it back.
+        nxt = by_desc['Inward Clearing To 1111 # 2297906 CHQ 0002']
+        res = self._act(sid, nxt['id'], 'approve', {'category': nxt['suggestion']['category']})
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(Transaction.objects.filter(category='Salaries').count(), 2)
+
+    def test_history_suggestion_is_kept_and_closer_match_wins(self):
+        from .reconciliation import learn_category
+        data = self._start(self.CHEQUES).data
+        session = ReconciliationLine.objects.get(pk=data['lines'][0]['id']).session
+        lines = {l.description: l for l in session.lines.all()}
+        target = lines['Inward Clearing To 1111 # 2297906 CHQ 0002']
+        # A category that came from the books' history is not overwritten.
+        target.suggestion = {**target.suggestion, 'category': 'Rent'}
+        target.save()
+        self.assertEqual(learn_category(session, lines['Inward Clearing To 1111 # 2297905 CHQ 0001'],
+                                        'out', 'Salaries'), 0)
+        # A learned one is replaced only by a closer match.
+        target.suggestion = {**target.suggestion, 'category': 'Old', 'category_learned': True,
+                             'category_score': 0.99}
+        target.save()
+        self.assertEqual(learn_category(session, lines['Inward Clearing To 1111 # 2297905 CHQ 0001'],
+                                        'out', 'Salaries'), 0)
+        target.refresh_from_db()
+        self.assertEqual(target.suggestion['category'], 'Old')
