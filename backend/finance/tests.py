@@ -1,3 +1,49 @@
-from django.test import TestCase
+from datetime import date
+from decimal import Decimal
 
-# Create your tests here.
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from finance.models import Account, Transaction
+from students.models import CustomUser
+
+D = Decimal
+
+
+class LedgerEditDeleteTests(TestCase):
+    """The ledger's Edit / Delete buttons use the per-type endpoints; balances must follow."""
+
+    def setUp(self):
+        self.user = CustomUser.objects.create_user(username='boss', password='x', role='Admin')
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+        self.bank = Account.objects.create(account_name='Bank Test', account_type='Bank', current_balance=D('10000'))
+        self.cash = Account.objects.create(account_name='Cash Box', account_type='Cash', current_balance=D('0'))
+        self.rent = Transaction.objects.create(date=date(2026, 3, 2), transaction_type='Expense', amount=D('3000'),
+                                               category='Rent', from_account=self.bank, notes='March rent')
+
+    def _balances(self):
+        self.bank.refresh_from_db()
+        self.cash.refresh_from_db()
+        return self.bank.current_balance, self.cash.current_balance
+
+    def test_ledger_rows_carry_what_the_edit_form_needs(self):
+        res = self.client.get('/api/ledger/', {'account': self.bank.id})
+        self.assertEqual(res.status_code, 200)
+        row = res.data['rows'][0]
+        self.assertEqual((row['id'], row['from_account_id'], row['to_account_id'], row['amount']),
+                         (self.rent.id, self.bank.id, None, 3000.0))
+
+    def test_edit_amount_and_turn_expense_into_transfer(self):
+        self.assertEqual(self._balances(), (D('7000'), D('0')))
+        payload = {'date': '2026-03-02', 'transaction_type': 'Transfer', 'amount': '3500.00', 'category': 'Transfer',
+                   'notes': 'to cash', 'school': None, 'from_account': self.bank.id, 'to_account': self.cash.id}
+        res = self.client.put(f'/api/expense/{self.rent.id}/', payload, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(self._balances(), (D('6500'), D('3500')))
+
+    def test_delete_restores_the_balance(self):
+        res = self.client.delete(f'/api/expense/{self.rent.id}/')
+        self.assertEqual(res.status_code, 204)
+        self.assertFalse(Transaction.objects.filter(pk=self.rent.id).exists())
+        self.assertEqual(self._balances(), (D('10000'), D('0')))

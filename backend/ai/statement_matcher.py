@@ -162,6 +162,18 @@ def suggest_type(row: Dict[str, Any], accounts: List[Dict[str, Any]], this_accou
     our accounts. ``accounts`` is [{id, name}].
     """
     direction = _direction(row)
+    if (row.get('type_hint') or '').strip().lower() == 'transfer':
+        # The file itself says this was a transfer; match its other account by name.
+        wanted = _words(row.get('account_hint') or '')
+        for acc in accounts:
+            name = _words(acc['name'])
+            if acc['id'] != this_account_id and wanted and name and (
+                    name == wanted or re.search(r'\b' + re.escape(wanted) + r'\b', name)
+                    or re.search(r'\b' + re.escape(name) + r'\b', wanted)):
+                return {'type': 'Transfer', 'counter_account_id': acc['id'], 'counter_account_name': acc['name'],
+                        'transfer_from_file': True}
+        return {'type': 'Transfer', 'counter_account_id': None, 'counter_account_name': None,
+                'transfer_from_file': True, 'file_account_name': row.get('account_hint') or ''}
     text = _words(row['description'])
     for acc in accounts:
         name = _words(acc['name'])

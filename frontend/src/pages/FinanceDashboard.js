@@ -333,7 +333,7 @@ function FinanceDashboard() {
             </CollapsibleSection>
 
             <CollapsibleSection title="Ledger - Withdrawal / Deposit / Balance" defaultOpen>
-              <LedgerView accounts={summary.accounts} />
+              <LedgerView accounts={summary.accounts} onChange={() => refetch(true)} />
             </CollapsibleSection>
 
             {/* ============================================ */}

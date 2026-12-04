@@ -2,6 +2,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import axios from 'axios';
 import { API_URL, getAuthHeaders } from '../../api';
+import { LedgerEntryForm, ENDPOINT } from './LedgerEntryForm';
 
 const fmt = (v) => (v ? Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 }) : '');
 
@@ -19,15 +20,27 @@ const s = {
   td: { padding: 8, borderBottom: '1px solid rgba(255,255,255,0.08)', verticalAlign: 'top' },
   num: { textAlign: 'right', whiteSpace: 'nowrap' },
   muted: { color: 'rgba(255,255,255,0.6)', fontSize: 12 },
+  add: {
+    marginLeft: 'auto', padding: '8px 14px', borderRadius: 8, border: 'none', background: '#059669',
+    color: '#fff', fontWeight: 700, cursor: 'pointer',
+  },
+  act: (danger) => ({
+    padding: '4px 8px', marginLeft: 4, borderRadius: 6, cursor: 'pointer', fontSize: 12, fontWeight: 600,
+    background: 'transparent', color: danger ? '#F87171' : '#fff',
+    border: `1px solid ${danger ? 'rgba(248,113,113,0.6)' : 'rgba(255,255,255,0.4)'}`,
+  }),
 };
 
-export function LedgerView({ accounts = [] }) {
+export function LedgerView({ accounts = [], onChange }) {
   const [account, setAccount] = useState('all');
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  // null = closed, 'new' = add, or the ledger row being edited.
+  const [editing, setEditing] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -47,6 +60,27 @@ export function LedgerView({ accounts = [] }) {
 
   useEffect(() => { load(); }, [load]);
 
+  const changed = () => {
+    setEditing(null);
+    load();
+    if (onChange) onChange();   // refresh balances shown elsewhere on the page
+  };
+
+  const remove = async (r) => {
+    const what = `${r.type} of ${fmt(r.amount)} on ${r.date || 'no date'}${r.notes ? ` (${r.notes})` : ''}`;
+    if (!window.confirm(`Delete this ${what}? Account balances will be updated. This cannot be undone.`)) return;
+    setDeletingId(r.id);
+    setError(null);
+    try {
+      await axios.delete(`${API_URL}/api/${ENDPOINT[r.type]}/${r.id}/`, { headers: getAuthHeaders() });
+      changed();
+    } catch (err) {
+      setError(err.response?.data?.message || err.response?.data?.error || 'Could not delete the entry');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   const describe = (r) => {
     if (r.type === 'Transfer') return `Transfer ${r.from_account || ''} → ${r.to_account || ''}`;
     return r.category;
@@ -65,6 +99,7 @@ export function LedgerView({ accounts = [] }) {
         <input type="date" style={s.input} value={start} onChange={(e) => setStart(e.target.value)} />
         <label style={s.muted}>To</label>
         <input type="date" style={s.input} value={end} onChange={(e) => setEnd(e.target.value)} />
+        <button type="button" style={s.add} onClick={() => setEditing('new')}>+ Add entry</button>
       </div>
 
       {error && <p style={{ color: '#F87171' }}>{error}</p>}
@@ -80,6 +115,7 @@ export function LedgerView({ accounts = [] }) {
                 <th style={{ ...s.th, ...s.num }}>Withdrawal</th>
                 <th style={{ ...s.th, ...s.num }}>Deposit</th>
                 <th style={{ ...s.th, ...s.num }}>Balance</th>
+                <th style={{ ...s.th, ...s.num }}>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -90,6 +126,7 @@ export function LedgerView({ accounts = [] }) {
                   <td style={s.td}></td>
                   <td style={s.td}></td>
                   <td style={{ ...s.td, ...s.num, fontWeight: 600 }}>{fmt(data.opening_balance) || '0'}</td>
+                  <td style={s.td}></td>
                 </tr>
               )}
               {data.rows.map((r) => (
@@ -105,10 +142,18 @@ export function LedgerView({ accounts = [] }) {
                   <td style={{ ...s.td, ...s.num, color: '#F87171' }}>{fmt(r.withdrawal)}</td>
                   <td style={{ ...s.td, ...s.num, color: '#34D399' }}>{fmt(r.deposit)}</td>
                   <td style={{ ...s.td, ...s.num, fontWeight: 600 }}>{fmt(r.balance) || '0'}</td>
+                  <td style={{ ...s.td, ...s.num }}>
+                    <button type="button" style={s.act(false)} aria-label={`Edit entry ${r.id}`}
+                      onClick={() => setEditing(r)}>Edit</button>
+                    <button type="button" style={s.act(true)} aria-label={`Delete entry ${r.id}`}
+                      disabled={deletingId === r.id} onClick={() => remove(r)}>
+                      {deletingId === r.id ? '…' : 'Delete'}
+                    </button>
+                  </td>
                 </tr>
               ))}
               {data.rows.length === 0 && (
-                <tr><td style={s.td} colSpan={5}>No transactions in this range</td></tr>
+                <tr><td style={s.td} colSpan={6}>No transactions in this range</td></tr>
               )}
             </tbody>
             <tfoot>
@@ -117,6 +162,7 @@ export function LedgerView({ accounts = [] }) {
                 <td style={{ ...s.td, ...s.num, fontWeight: 700, color: '#F87171' }}>{fmt(data.total_withdrawal) || '0'}</td>
                 <td style={{ ...s.td, ...s.num, fontWeight: 700, color: '#34D399' }}>{fmt(data.total_deposit) || '0'}</td>
                 <td style={{ ...s.td, ...s.num, fontWeight: 700 }}>{fmt(data.closing_balance) || '0'}</td>
+                <td style={s.td}></td>
               </tr>
             </tfoot>
           </table>
@@ -125,6 +171,15 @@ export function LedgerView({ accounts = [] }) {
       <p style={{ ...s.muted, marginTop: 8 }}>
         Combined view skips transfers between your own Cash/Bank accounts (they don't change the total).
       </p>
+      {editing && (
+        <LedgerEntryForm
+          entry={editing === 'new' ? null : editing}
+          accounts={accounts}
+          defaultAccountId={account !== 'all' ? account : undefined}
+          onClose={() => setEditing(null)}
+          onSaved={changed}
+        />
+      )}
     </div>
   );
 }

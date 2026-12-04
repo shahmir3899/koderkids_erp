@@ -353,3 +353,71 @@ class ReconciliationFlowTests(TestCase):
         self.assertEqual(res.status_code, 200, res.data)
         other = next(l for l in res.data['lines'] if l['description'].endswith('741809752 ATM W/D'))
         self.assertEqual((other['suggestion']['category'], other['suggestion']['school_id']), ('Fee', green.id))
+
+
+SIGNED_EXPORT = (
+    "Voucher Type,Voucher Date,Voucher Amount,Description,Category Name,Account Name\n"
+    "Transfer,10/03/2025,1500,kits,No Category,Petty Wallet\n"
+    "Transfer,11/03/2025,-4000,top up,No Category,Petty Wallet\n"
+    "Transfer,12/03/2025,700,cake,No Category,Petty Wallet\n"
+    "Transfer,13/03/2025,300,bykea,No Category,Cash Box\n"
+)
+
+
+class TransferReconciliationTests(TestCase):
+    """Rows entered as transfers between two of our accounts."""
+
+    setUp = ReconciliationFlowTests.setUp
+    _start = ReconciliationFlowTests._start
+    _line = ReconciliationFlowTests._line
+    _act = ReconciliationFlowTests._act
+
+    def test_transfer_moves_money_between_both_accounts(self):
+        data = self._start().data
+        line = self._line(data, 'Sent to Cash Box')
+        self.assertEqual(line['suggestion']['type'], 'Transfer')
+        res = self._act(data['id'], line['id'], 'approve', {'transaction_type': 'Transfer',
+                                                             'counter_account_id': self.cash.id})
+        self.assertEqual(res.status_code, 200, res.data)
+        txn = Transaction.objects.get(pk=self._line(res.data, 'Sent to Cash Box')['transaction_id'])
+        self.assertEqual((txn.transaction_type, txn.from_account, txn.to_account), ('Transfer', self.bank, self.cash))
+        self.bank.refresh_from_db()
+        self.cash.refresh_from_db()
+        self.assertEqual(self.bank.current_balance, D('13500'))
+        self.assertEqual(self.cash.current_balance, D('500'))
+
+    def test_file_marked_transfers_suggest_the_named_account(self):
+        data = self._start(SIGNED_EXPORT).data
+        cash_row = self._line(data, 'bykea')
+        self.assertEqual((cash_row['suggestion']['type'], cash_row['suggestion']['counter_account_id']),
+                         ('Transfer', self.cash.id))
+        # "Petty Wallet" is not one of our accounts: ask once, then reuse the answer.
+        kits = self._line(data, 'kits')
+        self.assertEqual(kits['suggestion']['type'], 'Transfer')
+        self.assertIn('counter_account', [f['field'] for f in kits['suggestion']['review']])
+        self.assertIn('Petty Wallet', ' '.join(f['reason'] for f in kits['suggestion']['review']))
+        res = self._act(data['id'], kits['id'], 'approve', {'counter_account_id': self.cash.id})
+        self.assertEqual(res.status_code, 200, res.data)
+        for desc in ('top up', 'cake'):
+            other = self._line(res.data, desc)['suggestion']
+            self.assertEqual((other['type'], other['counter_account_id']), ('Transfer', self.cash.id))
+            self.assertNotIn('counter_account', [f['field'] for f in other['review']])
+        # Money in ("top up", a negative amount) comes from the other account.
+        top = self._line(res.data, 'top up')
+        res = self._act(data['id'], top['id'], 'approve', {})
+        self.assertEqual(res.status_code, 200, res.data)
+        txn = Transaction.objects.get(pk=self._line(res.data, 'top up')['transaction_id'])
+        self.assertEqual((txn.from_account, txn.to_account, txn.amount), (self.cash, self.bank, D('4000')))
+
+    def test_approved_transfer_is_learned_for_similar_rows(self):
+        statement = STATEMENT + "07/03/2025,Sent to Cash Box,,800.00,10400.00\n"
+        data = self._start(statement).data
+        first, second = [l for l in data['lines'] if l['description'] == 'Sent to Cash Box']
+        # Pretend the description had not named the account, then approve it as a transfer.
+        ReconciliationLine.objects.filter(pk=second['id']).update(
+            suggestion={'type': 'Expense', 'category': 'Misc', 'review': []})
+        res = self._act(data['id'], first['id'], 'approve', {'transaction_type': 'Transfer',
+                                                              'counter_account_id': self.cash.id})
+        learned = next(l for l in res.data['lines'] if l['id'] == second['id'])['suggestion']
+        self.assertEqual((learned['type'], learned['counter_account_id']), ('Transfer', self.cash.id))
+        self.assertIn('counter_account', [f['field'] for f in learned['review']])

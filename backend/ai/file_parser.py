@@ -19,7 +19,7 @@ import logging
 
 from .statement_parser import (
     parse_table, parse_positioned_lines, rows_from_words, parse_amount as _new_parse_amount,
-    chain_mismatches, split_signed_amount,
+    chain_mismatches, split_signed_amount, signed_amount_hints,
 )
 
 logger = logging.getLogger(__name__)
@@ -435,8 +435,13 @@ class BankStatementParser:
         if not txns:
             return None
         if signed:
+            hints = signed_amount_hints(signed)
             for t in txns:
                 t['direction_from_sign'] = True
+                found = hints.get((t["date"], t["deposit"] or Decimal(0), t["withdrawal"] or Decimal(0)))
+                if found:
+                    hint = found.pop(0)
+                    t['type_hint'], t['account_hint'] = hint['type'], hint['account']
             parsed['notes'] = ['This file has one signed amount column and no running balance: a positive '
                                'amount was taken as money out, a negative one as money in.'] + [
                 n for n in parsed['notes'] if 'running balance' not in n]

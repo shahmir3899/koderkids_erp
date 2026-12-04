@@ -53,6 +53,8 @@ def _statement_rows(parsed: Dict[str, Any]) -> List[Dict[str, Any]]:
             'date_range': t.get('date_range'),
             'amount_from_balance': t.get('amount_from_balance', False),
             'direction_from_sign': t.get('direction_from_sign', False),
+            'type_hint': t.get('type_hint') or '',
+            'account_hint': t.get('account_hint') or '',
         }
         for t in parsed.get('transactions', [])
     ]
@@ -131,6 +133,11 @@ def review_flags(row: Dict[str, Any], bucket: str, suggestion: Dict[str, Any]) -
                                                  'from the row above. Confirm it.'})
     if suggestion.get('type') != 'Transfer' and not suggestion.get('category'):
         flags.append({'field': 'category', 'reason': 'No past entry looks like this one. Choose a category.'})
+    if suggestion.get('type') == 'Transfer' and not suggestion.get('counter_account_id'):
+        named = suggestion.get('file_account_name')
+        flags.append({'field': 'counter_account', 'reason': (
+            f'The file marks this as a transfer with "{named}", which is not one of your accounts. '
+            if named else 'This looks like a transfer. ') + 'Choose the other account.'})
     if suggestion.get('type') == 'Income' and not suggestion.get('school_id'):
         flags.append({'field': 'school', 'reason': 'Choose the school this money came from, or "No school".'})
     if not (row.get('description') or '').strip():
@@ -306,6 +313,8 @@ def approve_line(session: ReconciliationSession, line_id: int, edits: Optional[D
     line.save(update_fields=['transaction', 'status', 'deposit', 'withdrawal', 'date'])
     if txn_type != 'Transfer':
         learn_category(session, line, 'in' if into else 'out', category, school)
+    else:
+        learn_transfer(session, line, 'in' if into else 'out', fields['to_account'] if out else fields['from_account'])
     return line
 
 
@@ -346,6 +355,39 @@ def learn_category(session: ReconciliationSession, approved: ReconciliationLine,
             learned.append('school')
         review = [f for f in suggestion.get('review') or [] if f.get('field') not in learned]
         suggestion['review'] = review + [{'field': f, 'reason': reason} for f in learned]
+        other.suggestion = suggestion
+        updated.append(other)
+    ReconciliationLine.objects.bulk_update(updated, ['suggestion'])
+    return len(updated)
+
+
+def learn_transfer(session: ReconciliationSession, approved: ReconciliationLine, direction: str,
+                   counter: Account) -> int:
+    """
+    After a row is entered as a transfer, suggest the same transfer (same other
+    account) for pending rows that look like it, e.g. repeated "IBFT to Cash" rows.
+    The user still confirms each one. Returns the number of lines updated.
+    """
+    named = (approved.suggestion or {}).get('file_account_name')
+    updated = []
+    for other in session.lines.filter(status='pending').exclude(pk=approved.pk):
+        suggestion = dict(other.suggestion or {})
+        if _line_direction(other) != direction and not (named and suggestion.get('file_account_name') == named):
+            continue
+        if suggestion.get('type') == 'Transfer' and suggestion.get('counter_account_id'):
+            continue
+        same_file_account = bool(named) and suggestion.get('file_account_name') == named
+        if not same_file_account and _similarity(approved.description, other.description) < CATEGORY_MIN_SIMILARITY:
+            continue
+        suggestion.update(type='Transfer', counter_account_id=counter.id, counter_account_name=counter.account_name)
+        review = [f for f in suggestion.get('review') or [] if f.get('field') not in ('category', 'school', 'counter_account')]
+        if same_file_account:
+            # The file names the other account; the user mapped that name once, so no need to ask again.
+            suggestion['review'] = review
+        else:
+            suggestion['review'] = review + [{'field': 'counter_account', 'reason': (
+                f'Suggested as a transfer from a similar row you approved ("{approved.description[:60]}"). '
+                'Check it fits this entry.')}]
         other.suggestion = suggestion
         updated.append(other)
     ReconciliationLine.objects.bulk_update(updated, ['suggestion'])

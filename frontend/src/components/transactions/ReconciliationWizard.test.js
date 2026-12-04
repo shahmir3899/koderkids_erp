@@ -41,7 +41,7 @@ const start = async (lines, response = null) => {
   service.reconcileLineAction.mockResolvedValue({ ok: true, data: session(response || lines) });
   const { container } = render(
     <ReconciliationWizard
-      accounts={[{ id: 3, account_name: 'Bank Islami' }]}
+      accounts={[{ id: 3, account_name: 'Bank Islami' }, { id: 4, account_name: 'Cash in Hand' }]}
       schools={[{ id: 11, name: 'Green Valley School' }]}
       incomeCategories={['Fees', 'Donations']}
       expenseCategories={['Salaries', 'Rent']}
@@ -133,4 +133,32 @@ test('rows after the last entry in the books come first, and Back/Next move betw
   expect(screen.getByText('Entry 3 of 3')).toBeInTheDocument();
   expect(screen.getByText('Before the last entry in your books')).toBeInTheDocument();
   expect(select('School').value).toBe('11');
+});
+
+test('a row can be entered as a transfer to another account', async () => {
+  await start([line({
+    description: 'IBFT own account', withdrawal: 5000, bucket: 'new',
+    suggestion: { type: 'Expense', category: 'Rent', review: [] },
+  })]);
+  fireEvent.click(screen.getByRole('button', { name: 'Transfer' }));
+  expect(screen.queryByLabelText('Category')).toBeNull();
+
+  fireEvent.click(screen.getByText(/Approve/));
+  expect(await screen.findByText('Choose the other account for this transfer.')).toBeInTheDocument();
+  expect(service.reconcileLineAction).not.toHaveBeenCalled();
+
+  fireEvent.change(select('Sent to account'), { target: { value: '4' } });
+  expect(screen.getByText(/from Bank Islami to Cash in Hand/)).toBeInTheDocument();
+  fireEvent.click(screen.getByText(/Approve/));
+  await waitFor(() => expect(service.reconcileLineAction).toHaveBeenCalled());
+  expect(service.reconcileLineAction.mock.calls[0][3]).toMatchObject({
+    direction: 'out', amount: '5000', transaction_type: 'Transfer', counter_account_id: 4,
+  });
+});
+
+test('choosing Income or Expense sets money in or out', async () => {
+  await start([line({ description: 'Unknown', withdrawal: 800, bucket: 'new', suggestion: { type: 'Expense', review: [] } })]);
+  fireEvent.click(screen.getByRole('button', { name: 'Income' }));
+  expect(select('Money').value).toBe('in');
+  expect(screen.getByLabelText('School')).toBeInTheDocument();
 });

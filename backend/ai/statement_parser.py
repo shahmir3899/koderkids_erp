@@ -175,6 +175,23 @@ def classify_header_cell(text: Any) -> Optional[str]:
     return None
 
 
+SIGNED_TYPE_HEADER = 'Entry Kind'
+SIGNED_ACCOUNT_HEADER = 'Linked Ledger'
+
+
+def signed_amount_hints(grid: List[List[Any]]) -> Dict[tuple, List[Dict[str, str]]]:
+    """
+    From a grid made by split_signed_amount, the file's own entry type and other
+    account per row, keyed by (date, deposit, withdrawal) so they can be put back on
+    the parsed transactions (which parse_table may have re-ordered).
+    """
+    hints: Dict[tuple, List[Dict[str, str]]] = {}
+    for r in grid[1:]:
+        key = (parse_date(r[0]), parse_amount(r[2]) or ZERO, parse_amount(r[3]) or ZERO)
+        hints.setdefault(key, []).append({'type': r[4], 'account': r[5]})
+    return hints
+
+
 def split_signed_amount(rows: List[List[Any]], max_scan: int = 40) -> Optional[List[List[Any]]]:
     """
     App and ledger exports (e.g. Hysab Kytab) have one signed "Amount" column and no
@@ -195,15 +212,28 @@ def split_signed_amount(rows: List[List[Any]], max_scan: int = 40) -> Optional[L
         extra = [c for c, cell in enumerate(row)
                  if kinds[c] == 'description' or re.search(r'\b(category|narration|details|remarks)\b',
                                                            _norm_header(cell) or '')]
-        out = [['Date', 'Description', 'Deposit', 'Withdrawal']]
+        # "Voucher Type" (Income / Expense / Transfer) and the other account's name, when present.
+        type_col = next((c for c, cell in enumerate(row)
+                         if c != date_col and re.search(r'\btype\b', _norm_header(cell) or '')), None)
+        account_col = next((c for c, cell in enumerate(row)
+                            if re.search(r'\baccount\b', _norm_header(cell) or '')
+                            and not re.search(r'\b(number|no|iban)\b', _norm_header(cell) or '')), None)
+
+        def text(r, c):
+            value = r[c] if c is not None and c < len(r) else None
+            value = str(value).strip() if value not in (None, '') else ''
+            return '' if value.lower() in ('nan', 'none') else value
+
+        out = [['Date', 'Description', 'Deposit', 'Withdrawal', SIGNED_TYPE_HEADER, SIGNED_ACCOUNT_HEADER]]
         for r in rows[i + 1:]:
             value = parse_amount(r[amount_col] if amount_col < len(r) else None)
             if value is None or not value:
                 continue
-            words = [str(r[c]).strip() for c in extra if c < len(r) and r[c] not in (None, '')]
-            words = [w for w in words if w.lower() not in ('no category', 'nan', 'none')]
+            words = [text(r, c) for c in extra]
+            words = [w for w in words if w and w.lower() != 'no category']
             out.append([r[date_col] if date_col < len(r) else None, ' - '.join(words),
-                        -value if value < 0 else None, value if value > 0 else None])
+                        -value if value < 0 else None, value if value > 0 else None,
+                        text(r, type_col), text(r, account_col)])
         return out
     return None
 

@@ -189,6 +189,12 @@ export const ReconciliationWizard = ({
     setEdit({ ...edit, direction, transaction_type: type, category: type === edit.transaction_type ? edit.category : '' });
   };
 
+  // Income means money came in and Expense money went out; a transfer can go either way.
+  const chooseType = (type) => {
+    const direction = type === 'Income' ? 'in' : type === 'Expense' ? 'out' : edit.direction;
+    setEdit({ ...edit, direction, transaction_type: type, category: type === edit.transaction_type ? edit.category : '' });
+  };
+
   const skip = useCallback(() => current && isPending && act(current, 'skip'), [current, isPending, act]);
 
   // Keyboard: A = approve, S = skip (ignored while typing in a field).
@@ -447,29 +453,29 @@ export const ReconciliationWizard = ({
           </label>
 
           <div style={styles.formGrid}>
-            <label style={styles.label}>
+            <div style={styles.label}>
               Type
-              <select
-                value={edit.transaction_type || ''}
-                disabled={!edit.direction}
-                onChange={(e) => setEdit({ ...edit, transaction_type: e.target.value })}
-                style={styles.input}
-              >
-                {!edit.direction && <option value="">Choose money in/out first</option>}
-                {(TYPES_FOR[edit.direction] || []).map((t) => (
-                  <option key={t} value={t}>
+              <div role="group" aria-label="Type" style={{ display: 'flex', gap: 6 }}>
+                {['Income', 'Expense', 'Transfer'].map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    aria-pressed={edit.transaction_type === t}
+                    onClick={() => chooseType(t)}
+                    style={typeButton(edit.transaction_type === t)}
+                  >
                     {t}
-                  </option>
+                  </button>
                 ))}
-              </select>
-            </label>
+              </div>
+            </div>
             {edit.transaction_type === 'Transfer' ? (
               <label style={styles.label}>
                 {edit.direction === 'in' ? 'Received from account' : 'Sent to account'}
                 <select
                   value={edit.counter_account_id || ''}
                   onChange={(e) => setEdit({ ...edit, counter_account_id: e.target.value })}
-                  style={styles.input}
+                  style={flagged(styles.input, flags.counter_account || !edit.counter_account_id)}
                 >
                   <option value="">Select account…</option>
                   {otherAccounts.map((a) => (
@@ -516,6 +522,17 @@ export const ReconciliationWizard = ({
               </label>
             )}
           </div>
+          {edit.transaction_type === 'Transfer' && (
+            <p style={styles.hint}>
+              {(() => {
+                const here = session.account.name;
+                const other = otherAccounts.find((a) => String(a.id) === String(edit.counter_account_id));
+                const there = other ? other.account_name : 'the other account';
+                const [from, to] = edit.direction === 'in' ? [there, here] : [here, there];
+                return `Moves ${money(edit.amount ? String(edit.amount).replace(/,/g, '') : 0)} from ${from} to ${to}: money out of ${from}, money into ${to}. One entry updates both balances.`;
+              })()}
+            </p>
+          )}
           {edit.transaction_type && edit.transaction_type !== 'Transfer' && categoryOptions.length === 0 && (
             <p style={styles.hint}>
               No {edit.transaction_type.toLowerCase()} categories exist yet. Add them on the Transactions page first.
@@ -620,6 +637,11 @@ export const ReconciliationWizard = ({
 };
 
 // Highlight a field the user must check.
+const typeButton = (on) => ({
+  flex: 1, marginTop: 4, padding: '8px 6px', borderRadius: 8, cursor: 'pointer', fontWeight: 700,
+  border: on ? '2px solid #fff' : '1px solid rgba(255,255,255,0.35)',
+  background: on ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.08)', color: '#fff',
+});
 const flagged = (style, on) => (on ? { ...style, border: '2px solid #FBBF24', background: 'rgba(251,191,36,0.15)' } : style);
 
 const styles = {

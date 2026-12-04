@@ -311,6 +311,11 @@ def ledger(request):
             "from_account": txn.from_account.account_name if txn.from_account else None,
             "to_account": txn.to_account.account_name if txn.to_account else None,
             "school": txn.school.name if txn.school else None,
+            # Ids and the raw amount let the ledger edit an entry in place.
+            "from_account_id": txn.from_account_id,
+            "to_account_id": txn.to_account_id,
+            "school_id": txn.school_id,
+            "amount": float(txn.amount),
             "notes": txn.notes,
             "withdrawal": float(wd),
             "deposit": float(dep),
