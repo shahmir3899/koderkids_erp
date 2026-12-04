@@ -3,7 +3,7 @@
 // ============================================
 // Location: src/pages/FinanceDashboard.js
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useFinance } from '../contexts/FinanceContext';
 import {
   BarChart,
@@ -158,6 +158,12 @@ function FinanceDashboard() {
   // FINANCE DATA FROM CONTEXT (CACHED!)
   // ============================================
   const { summary, loanSummary, error, refetch } = useFinance();
+
+  // Balances change whenever a transaction is added elsewhere, so always pull fresh
+  // numbers when the dashboard opens (cached values show instantly meanwhile).
+  useEffect(() => {
+    refetch(true);
+  }, [refetch]);
 
   // ============================================
   // LOCAL STATE MANAGEMENT
