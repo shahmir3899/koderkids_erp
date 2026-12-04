@@ -5,6 +5,7 @@ import * as service from '../../services/reconcileService';
 
 jest.mock('react-toastify', () => ({ toast: { success: jest.fn(), warn: jest.fn() } }));
 jest.mock('../../services/reconcileService', () => ({
+  getStatementColumns: jest.fn(),
   startReconciliation: jest.fn(),
   getOpenReconciliation: jest.fn(),
   reconcileLineAction: jest.fn(),
@@ -161,4 +162,37 @@ test('choosing Income or Expense sets money in or out', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Income' }));
   expect(select('Money').value).toBe('in');
   expect(screen.getByLabelText('School')).toBeInTheDocument();
+});
+
+test('a spreadsheet asks which columns to use and sends that mapping', async () => {
+  service.getOpenReconciliation.mockResolvedValue({ ok: true, data: null });
+  service.getStatementColumns.mockResolvedValue({ ok: true, data: {
+    header_row: 0, row_count: 2,
+    columns: [{ index: 0, name: 'Voucher Type' }, { index: 1, name: 'Voucher Date' }, { index: 2, name: 'Voucher Amount' },
+      { index: 3, name: 'Description' }, { index: 4, name: 'Balance' }],
+    sample: [['Transfer', '23/09/2024', '500', 'sim', '500']],
+    guess: { layout: 'signed', date: 1, description: [3], amount: 2, balance: 4, positive: 'auto' },
+  } });
+  service.startReconciliation.mockResolvedValue({ ok: true, data: session([line({ bucket: 'new', deposit: 500,
+    suggestion: { type: 'Income', review: [] } })]) });
+  const { container } = render(<ReconciliationWizard accounts={[{ id: 3, account_name: 'Bank Islami' }]} />);
+  fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '3' } });
+  const file = new File(['x'], 'ledger.xlsx');
+  fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [file] } });
+  fireEvent.click(screen.getByText('Read statement'));
+
+  // The guess is prefilled; switching layout asks for Debit and Credit.
+  expect(await screen.findByLabelText('+/− Amount')).toHaveValue('2');
+  fireEvent.click(screen.getByRole('button', { name: /3 columns/ }));
+  fireEvent.click(screen.getByText('Read with these columns'));
+  expect(await screen.findByText('Choose the Debit column.')).toBeInTheDocument();
+  expect(service.startReconciliation).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: /2 columns/ }));
+  fireEvent.change(screen.getByLabelText('A positive amount means'), { target: { value: 'in' } });
+  fireEvent.click(screen.getByText('Read with these columns'));
+  await screen.findByText(/Entry \d+ of \d+/);
+  expect(service.startReconciliation).toHaveBeenCalledWith(file, '3', {
+    header_row: 0, layout: 'signed', date: 1, description: [3], balance: 4, amount: 2, positive: 'in',
+  });
 });

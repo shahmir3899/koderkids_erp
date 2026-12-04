@@ -27,6 +27,7 @@ DEFAULT_CATEGORY = 'Reconciliation'
 ADJUSTMENT_CATEGORY = 'Reconciliation Adjustment'
 # Statement rows the user decides on. 'unreadable' rows (no clear amount) are asked
 # about too, never dropped: the user enters the amount themselves.
+LOAN_CATEGORIES = ('Loan Received', 'Loan Paid')
 REVIEWABLE = ('new', 'earlier', 'unreadable')
 HISTORY_DAYS = 365
 
@@ -286,10 +287,22 @@ def approve_line(session: ReconciliationSession, line_id: int, edits: Optional[D
 
     fields = dict(date=txn_date, transaction_type=txn_type, amount=amount, category=category, notes=notes,
                   school=school)
-    if txn_type == 'Income':
-        fields['to_account'] = session.account
-    elif txn_type == 'Expense':
-        fields['from_account'] = session.account
+    if txn_type in ('Income', 'Expense'):
+        fields['to_account' if into else 'from_account'] = session.account
+        # Loans (as on the Transactions page): Loan Received comes FROM the lender's account,
+        # Loan Paid goes TO it (optional).
+        if category in LOAN_CATEGORIES:
+            lender_id = edits.get('counter_account_id')
+            if lender_id in (None, '') and category == 'Loan Received':
+                raise ReconciliationError('Choose who the loan was received from.')
+            if lender_id not in (None, ''):
+                try:
+                    lender = Account.objects.get(pk=lender_id)
+                except (Account.DoesNotExist, ValueError, TypeError):
+                    raise ReconciliationError('The lender account was not found.')
+                if lender.pk == session.account_id:
+                    raise ReconciliationError('The lender must be a different account.')
+                fields['from_account' if into else 'to_account'] = lender
     else:
         counter_id = edits.get('counter_account_id') or suggestion.get('counter_account_id')
         if not counter_id:

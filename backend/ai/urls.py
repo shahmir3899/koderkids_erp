@@ -18,6 +18,7 @@ from .views import (
 )
 from .reconcile_views import (
     ReconcileStartView,
+    ReconcileColumnsView,
     ReconcileOpenView,
     ReconcileDetailView,
     ReconcileLineActionView,
@@ -48,6 +49,7 @@ urlpatterns = [
 
     # Guided bank-statement reconciliation
     path('reconcile/start/', ReconcileStartView.as_view(), name='reconcile-start'),
+    path('reconcile/columns/', ReconcileColumnsView.as_view(), name='reconcile-columns'),
     path('reconcile/open/', ReconcileOpenView.as_view(), name='reconcile-open'),
     path('reconcile/<int:pk>/', ReconcileDetailView.as_view(), name='reconcile-detail'),
     path('reconcile/<int:pk>/lines/<int:line_id>/<str:action>/', ReconcileLineActionView.as_view(),

@@ -421,3 +421,33 @@ class TransferReconciliationTests(TestCase):
         learned = next(l for l in res.data['lines'] if l['id'] == second['id'])['suggestion']
         self.assertEqual((learned['type'], learned['counter_account_id']), ('Transfer', self.cash.id))
         self.assertIn('counter_account', [f['field'] for f in learned['review']])
+
+
+class LoanReconciliationTests(TestCase):
+    setUp = ReconciliationFlowTests.setUp
+    _start = ReconciliationFlowTests._start
+    _line = ReconciliationFlowTests._line
+    _act = ReconciliationFlowTests._act
+
+    def test_loan_received_comes_from_the_lender(self):
+        lender = Account.objects.create(account_name='Uncle', account_type='Person', current_balance=D('0'))
+        data = self._start().data
+        line = self._line(data, 'Fee Omar')
+        body = {'transaction_type': 'Income', 'category': 'Loan Received', 'school_id': None}
+        res = self._act(data['id'], line['id'], 'approve', body)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('loan was received from', res.data['error'])
+        res = self._act(data['id'], line['id'], 'approve', {**body, 'counter_account_id': lender.id})
+        self.assertEqual(res.status_code, 200, res.data)
+        txn = Transaction.objects.get(pk=self._line(res.data, 'Fee Omar')['transaction_id'])
+        self.assertEqual((txn.from_account, txn.to_account, txn.category), (lender, self.bank, 'Loan Received'))
+
+    def test_loan_paid_goes_to_the_lender(self):
+        lender = Account.objects.create(account_name='Uncle', account_type='Person', current_balance=D('0'))
+        data = self._start().data
+        line = self._line(data, 'Rent')
+        res = self._act(data['id'], line['id'], 'approve', {'transaction_type': 'Expense', 'category': 'Loan Paid',
+                                                             'counter_account_id': lender.id})
+        self.assertEqual(res.status_code, 200, res.data)
+        txn = Transaction.objects.get(pk=self._line(res.data, 'Rent')['transaction_id'])
+        self.assertEqual((txn.from_account, txn.to_account), (self.bank, lender))

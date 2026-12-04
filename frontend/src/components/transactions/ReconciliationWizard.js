@@ -7,7 +7,9 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'react-toastify';
+import { ColumnPicker } from './ColumnPicker';
 import {
+  getStatementColumns,
   startReconciliation,
   getOpenReconciliation,
   reconcileLineAction,
@@ -21,6 +23,8 @@ const money = (n) =>
 const TYPES_FOR = { in: ['Income', 'Transfer'], out: ['Expense', 'Transfer'] };
 // Statement rows the user decides on (unreadable rows are asked about, not dropped).
 const REVIEWABLE = ['new', 'earlier', 'unreadable'];
+const LOANS = ['Loan Received', 'Loan Paid'];
+const isSpreadsheet = (f) => /\.(xlsx|xls|csv)$/i.test(f?.name || '');
 
 const lineDirection = (l) => (l.deposit > 0 && !(l.withdrawal > 0) ? 'in' : l.withdrawal > 0 && !(l.deposit > 0) ? 'out' : '');
 const lineAmount = (l) => {
@@ -37,6 +41,7 @@ export const ReconciliationWizard = ({
 }) => {
   const [accountId, setAccountId] = useState('');
   const [file, setFile] = useState(null);
+  const [columns, setColumns] = useState(null); // spreadsheet column picker data
   const [session, setSession] = useState(null);
   const [resumable, setResumable] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -114,16 +119,35 @@ export const ReconciliationWizard = ({
   }, [accountId, session]);
 
   // ---- actions -----------------------------------------------------------
+  // Spreadsheets first show the column picker; other files are read straight away.
   const handleStart = async () => {
     if (!accountId || !file) return;
+    if (isSpreadsheet(file) && !columns) {
+      setBusy(true);
+      setError('');
+      const res = await getStatementColumns(file);
+      setBusy(false);
+      if (res.ok) return setColumns(res.data);
+      // If the columns cannot be listed, fall back to reading the file as before.
+    }
+    return readStatement(null);
+  };
+
+  const readStatement = async (mapping) => {
     setBusy(true);
     setError('');
-    const res = await startReconciliation(file, accountId);
+    const res = await startReconciliation(file, accountId, mapping);
     setBusy(false);
     if (!res.ok) return setError(res.error);
     setSession(res.data);
     setViewId(null);
     setFile(null);
+    setColumns(null);
+  };
+
+  const chooseFile = (f) => {
+    setFile(f);
+    setColumns(null);
   };
 
   const act = useCallback(
@@ -162,6 +186,9 @@ export const ReconciliationWizard = ({
     }
     if (edit.transaction_type !== 'Transfer' && !categoryOptions.includes(edit.category)) {
       return setError('Choose a category for this entry.');
+    }
+    if (edit.transaction_type === 'Income' && edit.category === 'Loan Received' && !edit.counter_account_id) {
+      return setError('Choose who the loan was received from.');
     }
     if (edit.transaction_type === 'Income' && !edit.school) {
       return setError('Choose the school this money came from, or "No school".');
@@ -267,7 +294,7 @@ export const ReconciliationWizard = ({
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault();
-            if (e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]);
+            if (e.dataTransfer.files[0]) chooseFile(e.dataTransfer.files[0]);
           }}
           onClick={() => fileInput.current && fileInput.current.click()}
         >
@@ -276,15 +303,25 @@ export const ReconciliationWizard = ({
             type="file"
             accept=".pdf,.xlsx,.xls,.csv,.png,.jpg,.jpeg"
             style={{ display: 'none' }}
-            onChange={(e) => setFile(e.target.files[0] || null)}
+            onChange={(e) => chooseFile(e.target.files[0] || null)}
           />
           {file ? <strong>{file.name}</strong> : 'Drop the bank statement here, or click to choose (PDF, Excel, CSV, image)'}
         </div>
 
         {error && <div style={styles.error}>{error}</div>}
-        <button type="button" style={styles.primary} disabled={!accountId || !file || busy} onClick={handleStart}>
-          {busy ? 'Reading statement…' : 'Read statement'}
-        </button>
+        {columns ? (
+          <ColumnPicker
+            preview={columns}
+            busy={busy}
+            onStart={readStatement}
+            onGuess={() => readStatement(null)}
+            onCancel={() => setColumns(null)}
+          />
+        ) : (
+          <button type="button" style={styles.primary} disabled={!accountId || !file || busy} onClick={handleStart}>
+            {busy ? 'Reading statement…' : 'Read statement'}
+          </button>
+        )}
         <p style={styles.hint}>Nothing is saved to your books until you approve a line.</p>
       </div>
     );
@@ -498,6 +535,23 @@ export const ReconciliationWizard = ({
                   {categoryOptions.map((c) => (
                     <option key={c} value={c}>
                       {c}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {edit.transaction_type !== 'Transfer' && LOANS.includes(edit.category) && (
+              <label style={styles.label}>
+                {edit.category === 'Loan Received' ? 'Received from (lender)' : 'Paid to (lender, optional)'}
+                <select
+                  value={edit.counter_account_id || ''}
+                  onChange={(e) => setEdit({ ...edit, counter_account_id: e.target.value })}
+                  style={flagged(styles.input, edit.category === 'Loan Received' && !edit.counter_account_id)}
+                >
+                  <option value="">{edit.category === 'Loan Received' ? 'Select lender…' : 'None'}</option>
+                  {otherAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.account_name}
                     </option>
                   ))}
                 </select>

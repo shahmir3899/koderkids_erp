@@ -28,10 +28,21 @@ const call = async (request, fallback) => {
   }
 };
 
-export const startReconciliation = (file, accountId) => {
+// Spreadsheets: the file's columns, sample rows and a guessed mapping, for the column picker.
+export const getStatementColumns = (file) => {
+  const form = new FormData();
+  form.append('file', file);
+  return call(
+    () => client.post('/api/ai/reconcile/columns/', form, { headers: authHeaders() }),
+    'Could not read the columns of this file'
+  );
+};
+
+export const startReconciliation = (file, accountId, mapping = null) => {
   const form = new FormData();
   form.append('file', file);
   form.append('account_id', accountId);
+  if (mapping) form.append('mapping', JSON.stringify(mapping));
   return call(
     () => client.post('/api/ai/reconcile/start/', form, { headers: authHeaders() }),
     'Could not read the statement'
@@ -68,6 +79,7 @@ export const completeReconciliation = (id) =>
   call(() => client.post(`/api/ai/reconcile/${id}/complete/`, {}, { headers: authHeaders() }), 'Could not finish');
 
 const reconcileService = {
+  getStatementColumns,
   startReconciliation,
   getOpenReconciliation,
   getReconciliation,

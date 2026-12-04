@@ -3,6 +3,7 @@ REST endpoints for the guided reconciliation flow (see ai/reconciliation.py).
 Admin only: these create transactions and can post a balance adjustment.
 """
 
+import json
 import logging
 from decimal import Decimal, InvalidOperation
 
@@ -16,6 +17,7 @@ from rest_framework.views import APIView
 from finance.models import Account
 
 from . import reconciliation as rec
+from .column_mapping import SPREADSHEETS, MappingError
 from .models import ReconciliationSession
 
 logger = logging.getLogger(__name__)
@@ -66,9 +68,20 @@ class ReconcileStartView(_AdminView):
             return Response({'error': f'Unsupported file type: {ext}. Supported: {", ".join(SUPPORTED_FORMATS)}'},
                             status=status.HTTP_400_BAD_REQUEST)
 
+        mapping = request.data.get('mapping')
         try:
-            from .file_parser import BankStatementParser
-            parsed = BankStatementParser().parse_file(file, ext)
+            if mapping:
+                # The user picked the columns: no guessing.
+                from .column_mapping import parse_mapped, read_grid
+                if ext not in SPREADSHEETS:
+                    return Response({'error': 'Choosing columns works for Excel and CSV files only.'},
+                                    status=status.HTTP_400_BAD_REQUEST)
+                parsed = parse_mapped(read_grid(file, ext), json.loads(mapping) if isinstance(mapping, str) else mapping)
+            else:
+                from .file_parser import BankStatementParser
+                parsed = BankStatementParser().parse_file(file, ext)
+        except MappingError as e:
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except ImportError as e:
             return Response({'error': f'Missing dependency: {e}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         except Exception as e:
@@ -89,6 +102,31 @@ class ReconcileStartView(_AdminView):
                           f'but matching it failed: {type(e).__name__}: {e}'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
+
+
+class ReconcileColumnsView(_AdminView):
+    """POST /api/ai/reconcile/columns/ (file) -> the sheet's columns, a few sample rows and a guessed mapping."""
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        file = request.FILES.get('file')
+        if not file:
+            return Response({'error': 'No file provided.'}, status=status.HTTP_400_BAD_REQUEST)
+        ext = file.name.rsplit('.', 1)[-1].lower() if '.' in file.name else ''
+        if ext not in SPREADSHEETS:
+            return Response({'error': 'Choosing columns works for Excel and CSV files only.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        from .column_mapping import preview, read_grid
+        try:
+            grid = read_grid(file, ext)
+        except ImportError as e:
+            return Response({'error': f'Missing dependency: {e}'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        except Exception as e:
+            logger.exception('Could not read columns of %s', file.name)
+            return Response({'error': f'Could not read the file: {e}'}, status=status.HTTP_400_BAD_REQUEST)
+        if not grid:
+            return Response({'error': 'The file is empty.'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(preview(grid))
 
 
 class ReconcileOpenView(_AdminView):
