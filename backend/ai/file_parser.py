@@ -19,7 +19,7 @@ import logging
 
 from .statement_parser import (
     parse_table, parse_positioned_lines, rows_from_words, parse_amount as _new_parse_amount,
-    chain_mismatches,
+    chain_mismatches, split_signed_amount,
 )
 
 logger = logging.getLogger(__name__)
@@ -426,10 +426,20 @@ class BankStatementParser:
         """Layout-independent parse of a header-less dataframe. None when nothing was found."""
         import pandas as pd
         grid = raw.astype(object).where(pd.notna(raw), None).values.tolist()
-        parsed = parse_table(grid)
+        # Some app exports (e.g. Hysab Kytab .xls) store text as UTF-16 read byte by byte,
+        # so every character is followed by a NUL ("V\x00o\x00u..."). Strip those.
+        grid = [[c.replace('\x00', '') if isinstance(c, str) else c for c in row] for row in grid]
+        signed = split_signed_amount(grid)
+        parsed = parse_table(signed or grid)
         txns = parsed['transactions']
         if not txns:
             return None
+        if signed:
+            for t in txns:
+                t['direction_from_sign'] = True
+            parsed['notes'] = ['This file has one signed amount column and no running balance: a positive '
+                               'amount was taken as money out, a negative one as money in.'] + [
+                n for n in parsed['notes'] if 'running balance' not in n]
         return {
             'success': True,
             'account_name': None,

@@ -248,3 +248,29 @@ class ScannedStatementTests(SimpleTestCase):
         self.assertEqual(parse_amount('266.390.00'), D('266390.00'))
         self.assertEqual(parse_amount('20.130.00'), D('20130.00'))
         self.assertEqual(parse_amount('1,234.50'), D('1234.50'))
+
+
+class SignedAmountExportTests(SimpleTestCase):
+    """App exports (e.g. Hysab Kytab) with one signed amount column and no balance."""
+
+    def test_signed_amount_is_split_into_in_and_out(self):
+        from .file_parser import BankStatementParser as FileParser
+        import io
+        import pandas as pd
+        frame = pd.DataFrame([
+            ['Voucher Type', 'Voucher Date', 'Description', 'Category', 'Voucher Amount', 'Travel Currency Amount'],
+            ['Expense', '05/01/2026', 'phone package', 'Utilities', 1000, 1000],
+            ['Income', '09/01/2026', 'school fee', 'No Category', -13700, -13700],
+        ])
+        buf = io.BytesIO()
+        frame.to_excel(buf, header=False, index=False)
+        buf.seek(0)
+        result = FileParser()._parse_excel(buf)
+        txns = result['transactions']
+        self.assertEqual(len(txns), 2)
+        self.assertEqual(txns[0]['withdrawal'], Decimal('1000'))
+        self.assertIn('phone package', txns[0]['description'])
+        self.assertIn('Utilities', txns[0]['description'])
+        self.assertEqual(txns[1]['deposit'], Decimal('13700'))
+        self.assertNotIn('No Category', txns[1]['description'])
+        self.assertTrue(all(t['direction_from_sign'] for t in txns))

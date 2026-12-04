@@ -24,6 +24,7 @@ httpx==0.28.1
 # Data processing
 pandas
 openpyxl==3.1.5
+python-calamine
 numpy
 
 # PDF / Image

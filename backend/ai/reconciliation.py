@@ -52,6 +52,7 @@ def _statement_rows(parsed: Dict[str, Any]) -> List[Dict[str, Any]]:
             'date_inferred': t.get('date_inferred', False),
             'date_range': t.get('date_range'),
             'amount_from_balance': t.get('amount_from_balance', False),
+            'direction_from_sign': t.get('direction_from_sign', False),
         }
         for t in parsed.get('transactions', [])
     ]
@@ -117,6 +118,9 @@ def review_flags(row: Dict[str, Any], bucket: str, suggestion: Dict[str, Any]) -
     elif row.get('amount_from_balance'):
         flags.append({'field': 'amount', 'reason': 'The amount could not be read, so it was worked out from '
                                                    'the change in the running balance. Check it.'})
+    elif row.get('direction_from_sign'):
+        flags.append({'field': 'amount', 'reason': 'This file has no running balance, so money in/out was taken '
+                                                   'from the sign of the amount (positive = went out). Check it.'})
     elif row.get('balance_ok') is False:
         flags.append({'field': 'amount', 'reason': 'This row does not follow the running balance, so the '
                                                    'amount may be misread. Check it against the statement.'})

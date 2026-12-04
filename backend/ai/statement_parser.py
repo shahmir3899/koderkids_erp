@@ -175,6 +175,39 @@ def classify_header_cell(text: Any) -> Optional[str]:
     return None
 
 
+def split_signed_amount(rows: List[List[Any]], max_scan: int = 40) -> Optional[List[List[Any]]]:
+    """
+    App and ledger exports (e.g. Hysab Kytab) have one signed "Amount" column and no
+    running balance. Rewrite such a grid as Date / Description / Deposit / Withdrawal:
+    a positive amount went out of the account, a negative one came in. Category-like
+    columns are added to the description. Returns None for any other layout.
+    """
+    for i, row in enumerate(rows[:max_scan]):
+        kinds = [classify_header_cell(c) for c in row]
+        if 'date' not in kinds or {'deposit', 'withdrawal', 'balance'} & set(kinds):
+            continue
+        amount_cols = [c for c, cell in enumerate(row)
+                       if re.search(r'\bamount\b', _norm_header(cell) or '')
+                       and not re.search(r'currency|travel|rate|foreign|converted', _norm_header(cell) or '')]
+        if len(amount_cols) != 1:
+            continue
+        date_col, amount_col = kinds.index('date'), amount_cols[0]
+        extra = [c for c, cell in enumerate(row)
+                 if kinds[c] == 'description' or re.search(r'\b(category|narration|details|remarks)\b',
+                                                           _norm_header(cell) or '')]
+        out = [['Date', 'Description', 'Deposit', 'Withdrawal']]
+        for r in rows[i + 1:]:
+            value = parse_amount(r[amount_col] if amount_col < len(r) else None)
+            if value is None or not value:
+                continue
+            words = [str(r[c]).strip() for c in extra if c < len(r) and r[c] not in (None, '')]
+            words = [w for w in words if w.lower() not in ('no category', 'nan', 'none')]
+            out.append([r[date_col] if date_col < len(r) else None, ' - '.join(words),
+                        -value if value < 0 else None, value if value > 0 else None])
+        return out
+    return None
+
+
 def find_header(rows: List[List[Any]], max_scan: int = 40) -> Optional[Dict[str, Any]]:
     """Find the header row in a grid. Returns {'index': i, 'columns': {field: col}}."""
     for i, row in enumerate(rows[:max_scan]):
