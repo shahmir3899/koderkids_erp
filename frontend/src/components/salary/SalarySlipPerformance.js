@@ -61,11 +61,9 @@ export function SalarySlipPerformance({ teacherId, fromDate, tillDate, isMobile,
         gap: isMobile ? SPACING.lg : SPACING.xl,
         alignItems: 'start',
       }}>
-        <PerformanceSummary row={data.teacher} period={data.period} />
+        {/* Position among teachers is hidden on slips: it can change until the month is final */}
+        <PerformanceSummary row={data.teacher} period={data.period} showRank={false} />
         <MeasureBreakdown measures={data.teacher.measures} showMissed />
-      </div>
-      <div style={{ fontSize: SMALL_TEXT, color: 'rgba(255,255,255,0.5)', marginTop: SPACING.md }}>
-        Printed on the salary slip for information — it does not change pay.
       </div>
     </div>
   );

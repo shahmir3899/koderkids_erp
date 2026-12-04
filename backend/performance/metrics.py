@@ -266,7 +266,11 @@ def student_reports(ctx):
 
     for month_start, month_end in months:
         deadline = month_end + timedelta(days=deadline_days)
-        pending = ctx.today <= deadline
+        # Once the month has ended every student's report for it is due (a
+        # salary slip for that month counts them all). The deadline only
+        # decides full vs half credit. While the month is still running,
+        # missing reports aren't counted yet.
+        pending = ctx.today <= month_end
         month_key = month_start.strftime('%Y-%m')
 
         events = (
@@ -304,7 +308,7 @@ def student_reports(ctx):
                         elif gens:
                             continue  # another teacher generated it
                         elif pending:
-                            continue  # still inside the deadline
+                            continue  # month still running
                         else:
                             r.miss(item)
     return out

@@ -359,7 +359,9 @@ export const PerformanceInfoButton = ({ label = 'How is this scored?' }) => {
 // SUMMARY (score, band, rank, wins)
 // ============================================
 
-export const PerformanceSummary = ({ row, period, showRank = true }) => {
+// showRank: position among teachers is hidden by default (it can change until
+// the month is final). Only the admin ranking list shows positions.
+export const PerformanceSummary = ({ row, period, showRank = false }) => {
   if (!row) return null;
   const note = periodNote(period);
   return (

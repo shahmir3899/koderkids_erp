@@ -14,7 +14,7 @@ import { salaryService } from '../../services/salaryService';
 import { PDFGenerator } from '../../utils/pdfGenerator';
 import { slipToSlipData, salarySlipFilename } from '../../utils/salarySlipHelpers';
 import { SalarySlipPreview } from './SalarySlipPreview';
-import { MeasureBreakdown, PerformanceSummary, SMALL_TEXT } from '../performance/PerformanceParts';
+import { MeasureBreakdown, PerformanceSummary } from '../performance/PerformanceParts';
 import { LoadingSpinner } from '../common/ui/LoadingSpinner';
 import {
   COLORS,
@@ -225,13 +225,10 @@ export function SalarySlipViewModal({ slipId, onClose, onLoad }) {
                   <PerformanceSummary
                     row={slip.performance_snapshot.teacher}
                     period={slip.performance_snapshot.period}
-                    showRank={!!onLoad}
+                    showRank={false}
                   />
                   <div style={{ marginTop: SPACING.md }}>
                     <MeasureBreakdown measures={slip.performance_snapshot.teacher.measures} showMissed />
-                  </div>
-                  <div style={{ fontSize: SMALL_TEXT, color: 'rgba(255,255,255,0.5)', marginTop: SPACING.sm }}>
-                    Printed on the PDF for information — it does not change pay.
                   </div>
                 </div>
               )}

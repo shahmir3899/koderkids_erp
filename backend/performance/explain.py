@@ -24,8 +24,9 @@ def _measure_text(key, config):
         'topic_achieved': 'For every class you held, record the topic achieved.',
         'progress_images': 'For every class you held, upload at least one student progress image.',
         'student_reports': (
-            f'Generate each active student\'s monthly report within {deadline} days after the month ends. '
-            f'Later earns {late}. A report someone else generated is not counted against you.'
+            f"Every active student's monthly report is due once the month ends. Made within {deadline} days "
+            f'after the month ends earns full credit; later earns {late}. A report someone else generated '
+            'is not counted against you.'
         ),
         'tasks': f'Complete tasks assigned to you by their due date. Late completion earns {late}.',
         'weekly_checkin': 'Check in once every week.',

@@ -270,10 +270,16 @@ class StudentReportTests(MeasureTestBase):
         )
         StudentReportGenerationEvent.objects.filter(id=row.id).update(generated_at=generated_at)
 
-    def test_pending_inside_deadline_is_left_out(self):
-        m = self.measure(self.report(today=date(2026, 7, 5)), 'student_reports')
+    def test_month_still_running_leaves_missing_reports_out(self):
+        m = self.measure(self.report(today=date(2026, 6, 25)), 'student_reports')
         self.assertEqual(m['due'], 0)
         self.assertFalse(m['applicable'])
+
+    def test_month_ended_counts_all_reports_even_before_deadline(self):
+        # 5 July: June is over, so both June reports are due (deadline is 10 July)
+        self.event(self.students['1'], self.teacher, aware(date(2026, 7, 3)))
+        m = self.measure(self.report(today=date(2026, 7, 5)), 'student_reports')
+        self.assertEqual((m['due'], m['on_time'], m['missed_total']), (2, 1, 1))
 
     def test_after_deadline_done_on_time_late_and_missing(self):
         self.event(self.students['1'], self.teacher, aware(date(2026, 7, 3)))

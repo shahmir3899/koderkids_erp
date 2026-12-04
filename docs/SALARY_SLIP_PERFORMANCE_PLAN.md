@@ -41,8 +41,10 @@ Decisions already taken:
 - History gets a **View** button that opens a read-only **modal**.
 - Performance is scored for **Teachers only**.
 - Performance never changes pay. (Originally on-screen only; on 2026-12-01 the user asked for it on
-  the salary slip PDF too — a PERFORMANCE section after Monitoring Visits. Position is printed only if
-  "show teachers their position" is on.)
+  the salary slip PDF too — a PERFORMANCE section after Monitoring Visits, with progress bars.)
+- Position ("1st of 5") is HIDDEN on slips (screen + PDF) and on My Performance since 2026-12-02: slips
+  saved before a month is final each captured the live ranking at save time, so two slips both said
+  "1st". Only the admin ranking list shows positions. Revisit once slips use frozen months.
 - Monitoring visits stay a **separate** section; performance is a new, additional section.
 - The old `TeacherEvaluationScore` (30/30/20/20 formula) is **replaced**.
 - All three parts are planned together and built in the phases at the end.

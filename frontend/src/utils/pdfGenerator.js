@@ -682,7 +682,7 @@ export class PDFGenerator {
       netPay = 0,
       monitoringVisits = [],
       workingDays = [],
-      performance = null, // { teacher: {overall_score, band_label, rank, out_of, measures}, show_rank }
+      performance = null, // { teacher: {overall_score, band_label, measures} } - teachers only
       totalWorkingDays = 0,
       presentDays = 0,
       absentDays = 0,
@@ -690,10 +690,12 @@ export class PDFGenerator {
 
     try {
       const pdfDoc = await PDFDocument.create();
-      const page = pdfDoc.addPage([this.pageWidth, this.pageHeight]);
+      const realPage = pdfDoc.addPage([this.pageWidth, this.pageHeight]);
+      // `page` is swapped for a no-op page during the measuring pass (see below)
+      let page = realPage;
 
       const lineHeight = this.getLineHeight();
-      const topSpace = 144; // 2 inches for letterhead
+      const topSpace = 90; // just below the letterhead logo
       const footerSpace = 50;
 
       // Embed fonts
@@ -795,441 +797,505 @@ export class PDFGenerator {
         });
       }
 
-      // Main heading: Salary Slip for [Month Year]
-      const headingText = `Salary Slip for ${getMonthYear(fromDate)}`;
-      const headingWidth = fontBold.widthOfTextAtSize(headingText, this.fontSize + 2);
-      page.drawText(headingText, {
-        x: (this.pageWidth - headingWidth) / 2,
-        y: this.pageHeight - this.margin,
-        size: this.fontSize + 2,
-        font: fontBold,
-        color: rgb(0, 0, 0),
-      });
+      // Everything between the heading and the net payable box is drawn by
+      // drawContent(gap). It runs twice: first on a no-op page to measure how
+      // much room is left, then for real with that room shared out evenly as
+      // `gap` between the sections, so the slip fills one page evenly.
+      const drawContent = (gap) => {
+        // Progress bar: grey track + coloured fill (green 90+, blue 75+, amber 60+, red below)
+        const barColor = (pct) => (pct >= 90 ? rgb(0.05, 0.6, 0.35)
+          : pct >= 75 ? rgb(0.15, 0.39, 0.92)
+            : pct >= 60 ? rgb(0.85, 0.55, 0.05) : rgb(0.85, 0.15, 0.15));
+        const drawBar = (x, baselineY, width, pct, height = 7) => {
+          const y = baselineY - 1;
+          page.drawRectangle({ x, y, width, height, color: rgb(0.88, 0.88, 0.92) });
+          const filled = Math.max(0, Math.min(1, (Number(pct) || 0) / 100)) * width;
+          if (filled > 0) page.drawRectangle({ x, y, width: filled, height, color: barColor(pct) });
+        };
 
-      // Start details below top space
-      const detailsStartY = this.pageHeight - this.margin - topSpace;
-      const leftColumnX = this.margin;
-      const rightColumnX = this.pageWidth / 2 + 20;
-      const sectionHeaderColor = rgb(0.2, 0.2, 0.4); // Dark blue for section headers
-
-      // Helper: Draw section header with underline
-      const drawSectionHeader = (text, x, y, width) => {
-        page.drawText(text, {
-          x: x,
-          y: y,
-          size: this.fontSize + 1,
-          font: fontBold,
-          color: sectionHeaderColor,
-        });
-        // Underline
-        page.drawLine({
-          start: { x: x, y: y - 3 },
-          end: { x: x + width, y: y - 3 },
-          thickness: 0.5,
-          color: sectionHeaderColor,
-        });
-        return y - lineHeight * 1.5;
-      };
-
-      // Helper: Draw label-value pair
-      const drawLabelValue = (label, value, x, y) => {
-        page.drawText(label, {
-          x: x,
-          y: y,
-          size: this.fontSize,
+        // Main heading: Salary Slip for [Month Year]
+        const headingText = `Salary Slip for ${getMonthYear(fromDate)}`;
+        const headingWidth = fontBold.widthOfTextAtSize(headingText, this.fontSize + 2);
+        page.drawText(headingText, {
+          x: (this.pageWidth - headingWidth) / 2,
+          y: this.pageHeight - this.margin,
+          size: this.fontSize + 2,
           font: fontBold,
           color: rgb(0, 0, 0),
         });
-        const labelWidth = fontBold.widthOfTextAtSize(label, this.fontSize);
-        page.drawText(value || '-', {
-          x: x + labelWidth,
-          y: y,
-          size: this.fontSize,
-          font: fontRegular,
-          color: rgb(0, 0, 0),
-        });
-        return y - lineHeight;
-      };
 
-      // Parse schools: try newline first, then comma
-      const parseSchools = (schoolsStr) => {
-        if (!schoolsStr) return ['None'];
-        const byNewline = schoolsStr.split('\n').map(s => s.trim()).filter(s => s);
-        if (byNewline.length > 1) return byNewline;
-        const byComma = schoolsStr.split(',').map(s => s.trim()).filter(s => s);
-        return byComma.length > 0 ? byComma : ['None'];
-      };
+        // Start details below top space
+        const detailsStartY = this.pageHeight - this.margin - topSpace;
+        const leftColumnX = this.margin;
+        const rightColumnX = this.pageWidth / 2 + 20;
+        const sectionHeaderColor = rgb(0.2, 0.2, 0.4); // Dark blue for section headers
 
-      // ============================================
-      // LEFT COLUMN
-      // ============================================
-      let yLeft = detailsStartY;
+        // Helper: Draw section header with underline
+        const drawSectionHeader = (text, x, y, width) => {
+          page.drawText(text, {
+            x: x,
+            y: y,
+            size: this.fontSize + 1,
+            font: fontBold,
+            color: sectionHeaderColor,
+          });
+          // Underline
+          page.drawLine({
+            start: { x: x, y: y - 3 },
+            end: { x: x + width, y: y - 3 },
+            thickness: 0.5,
+            color: sectionHeaderColor,
+          });
+          return y - lineHeight * 1.5;
+        };
 
-      // SECTION 1: Employee Information
-      yLeft = drawSectionHeader('EMPLOYEE INFORMATION', leftColumnX, yLeft, 180);
+        // Helper: Draw label-value pair
+        const drawLabelValue = (label, value, x, y) => {
+          page.drawText(label, {
+            x: x,
+            y: y,
+            size: this.fontSize,
+            font: fontBold,
+            color: rgb(0, 0, 0),
+          });
+          const labelWidth = fontBold.widthOfTextAtSize(label, this.fontSize);
+          page.drawText(value || '-', {
+            x: x + labelWidth,
+            y: y,
+            size: this.fontSize,
+            font: fontRegular,
+            color: rgb(0, 0, 0),
+          });
+          return y - lineHeight;
+        };
 
-      yLeft = drawLabelValue('Name: ', name, leftColumnX, yLeft);
-      yLeft = drawLabelValue('Designation: ', title, leftColumnX, yLeft);
-      yLeft = drawLabelValue('Date of Joining: ', formatDateWithOrdinal(dateOfJoining), leftColumnX, yLeft);
+        // Parse schools: try newline first, then comma
+        const parseSchools = (schoolsStr) => {
+          if (!schoolsStr) return ['None'];
+          const byNewline = schoolsStr.split('\n').map(s => s.trim()).filter(s => s);
+          if (byNewline.length > 1) return byNewline;
+          const byComma = schoolsStr.split(',').map(s => s.trim()).filter(s => s);
+          return byComma.length > 0 ? byComma : ['None'];
+        };
 
-      // Schools
-      page.drawText('Schools: ', {
-        x: leftColumnX,
-        y: yLeft,
-        size: this.fontSize,
-        font: fontBold,
-        color: rgb(0, 0, 0),
-      });
-      yLeft -= lineHeight;
+        // ============================================
+        // LEFT COLUMN
+        // ============================================
+        let yLeft = detailsStartY;
 
-      const schoolsList = parseSchools(schools);
-      schoolsList.forEach((school) => {
-        page.drawText(`• ${school}`, {
-          x: leftColumnX + 15,
+        // SECTION 1: Employee Information
+        yLeft = drawSectionHeader('EMPLOYEE INFORMATION', leftColumnX, yLeft, 180);
+
+        yLeft = drawLabelValue('Name: ', name, leftColumnX, yLeft);
+        yLeft = drawLabelValue('Designation: ', title, leftColumnX, yLeft);
+        yLeft = drawLabelValue('Date of Joining: ', formatDateWithOrdinal(dateOfJoining), leftColumnX, yLeft);
+
+        // Schools
+        page.drawText('Schools: ', {
+          x: leftColumnX,
           y: yLeft,
           size: this.fontSize,
-          font: fontRegular,
+          font: fontBold,
           color: rgb(0, 0, 0),
         });
         yLeft -= lineHeight;
-      });
 
-      yLeft -= lineHeight * 0.5;
+        const schoolsList = parseSchools(schools);
+        schoolsList.forEach((school) => {
+          page.drawText(`• ${school}`, {
+            x: leftColumnX + 15,
+            y: yLeft,
+            size: this.fontSize,
+            font: fontRegular,
+            color: rgb(0, 0, 0),
+          });
+          yLeft -= lineHeight;
+        });
 
-      // SECTION 2: Bank Details
-      yLeft = drawSectionHeader('BANK DETAILS', leftColumnX, yLeft, 120);
+        yLeft -= lineHeight * 0.5;
 
-      yLeft = drawLabelValue('Bank Name: ', bankName || '-', leftColumnX, yLeft);
-      yLeft = drawLabelValue('Account Title: ', accountTitle || '-', leftColumnX, yLeft);
-      yLeft = drawLabelValue('Account No: ', accountNumber || '-', leftColumnX, yLeft);
+        // SECTION 2: Bank Details
+        yLeft = drawSectionHeader('BANK DETAILS', leftColumnX, yLeft, 120);
 
-      // ============================================
-      // RIGHT COLUMN
-      // ============================================
-      let yRight = detailsStartY;
+        yLeft = drawLabelValue('Bank Name: ', bankName || '-', leftColumnX, yLeft);
+        yLeft = drawLabelValue('Account Title: ', accountTitle || '-', leftColumnX, yLeft);
+        yLeft = drawLabelValue('Account No: ', accountNumber || '-', leftColumnX, yLeft);
 
-      // SECTION 3: Salary Period
-      yRight = drawSectionHeader('SALARY PERIOD', rightColumnX, yRight, 130);
+        // ============================================
+        // RIGHT COLUMN
+        // ============================================
+        let yRight = detailsStartY;
 
-      yRight = drawLabelValue('From: ', formatDateWithOrdinal(fromDate), rightColumnX, yRight);
-      yRight = drawLabelValue('Till: ', formatDateWithOrdinal(tillDate), rightColumnX, yRight);
+        // SECTION 3: Salary Period
+        yRight = drawSectionHeader('SALARY PERIOD', rightColumnX, yRight, 130);
 
-      // Working Days (present / total, from assigned schools' class days)
-      const daysText = `${presentDays}/${totalWorkingDays} present`;
-      yRight = drawLabelValue('Working Days: ', daysText, rightColumnX, yRight);
+        yRight = drawLabelValue('From: ', formatDateWithOrdinal(fromDate), rightColumnX, yRight);
+        yRight = drawLabelValue('Till: ', formatDateWithOrdinal(tillDate), rightColumnX, yRight);
 
-      yRight -= lineHeight * 0.5;
+        // Working Days (present / total, from assigned schools' class days)
+        const daysText = `${presentDays}/${totalWorkingDays} present`;
+        yRight = drawLabelValue('Working Days: ', daysText, rightColumnX, yRight);
 
-      // SECTION 4: Payment Details
-      yRight = drawSectionHeader('PAYMENT DETAILS', rightColumnX, yRight, 150);
+        yRight -= lineHeight * 0.5;
 
-      yRight = drawLabelValue('Basic Salary: ', formatCurrency(basicSalary), rightColumnX, yRight);
-      yRight = drawLabelValue('Payment Date: ', formatDateWithOrdinal(paymentDate), rightColumnX, yRight);
+        // SECTION 4: Payment Details
+        yRight = drawSectionHeader('PAYMENT DETAILS', rightColumnX, yRight, 150);
 
-      // ============================================
-      // EARNINGS & DEDUCTIONS SECTION (Full Width)
-      // ============================================
-      let yPosition = Math.min(yLeft, yRight) - lineHeight * 1.5;
+        yRight = drawLabelValue('Basic Salary: ', formatCurrency(basicSalary), rightColumnX, yRight);
+        yRight = drawLabelValue('Payment Date: ', formatDateWithOrdinal(paymentDate), rightColumnX, yRight);
 
-      // Draw horizontal separator (with space above)
-      const separatorY = yPosition + lineHeight;
-      page.drawLine({
-        start: { x: this.margin, y: separatorY },
-        end: { x: this.pageWidth - this.margin, y: separatorY },
-        thickness: 0.5,
-        color: rgb(0.7, 0.7, 0.7),
-      });
+        // ============================================
+        // EARNINGS & DEDUCTIONS SECTION (Full Width)
+        // ============================================
+        let yPosition = Math.min(yLeft, yRight) - lineHeight * 1.5 - gap;
 
-      // SECTION 5: Earnings (Left side) - start below separator with space
-      const earningsX = this.margin;
-      const deductionsX = this.pageWidth / 2 + 20;
-      let yEarnings = yPosition - lineHeight * 0.5;
-      let yDeductions = yPosition - lineHeight * 0.5;
+        // Draw horizontal separator (with space above)
+        const separatorY = yPosition + lineHeight;
+        page.drawLine({
+          start: { x: this.margin, y: separatorY },
+          end: { x: this.pageWidth - this.margin, y: separatorY },
+          thickness: 0.5,
+          color: rgb(0.7, 0.7, 0.7),
+        });
 
-      yEarnings = drawSectionHeader('EARNINGS', earningsX, yEarnings, 100);
+        // SECTION 5: Earnings (Left side) - start below separator with space
+        const earningsX = this.margin;
+        const deductionsX = this.pageWidth / 2 + 20;
+        let yEarnings = yPosition - lineHeight * 0.5;
+        let yDeductions = yPosition - lineHeight * 0.5;
 
-      earnings.forEach((earning) => {
-        page.drawText(`${earning.category}:`, {
+        yEarnings = drawSectionHeader('EARNINGS', earningsX, yEarnings, 100);
+
+        earnings.forEach((earning) => {
+          page.drawText(`${earning.category}:`, {
+            x: earningsX,
+            y: yEarnings,
+            size: this.fontSize,
+            font: fontRegular,
+            color: rgb(0, 0, 0),
+          });
+          page.drawText(formatCurrency(earning.amount), {
+            x: earningsX + 140,
+            y: yEarnings,
+            size: this.fontSize,
+            font: fontRegular,
+            color: rgb(0, 0, 0),
+          });
+          yEarnings -= lineHeight;
+        });
+
+        // Total Earnings
+        yEarnings -= lineHeight * 0.3;
+        page.drawLine({
+          start: { x: earningsX, y: yEarnings + lineHeight * 0.5 },
+          end: { x: earningsX + 200, y: yEarnings + lineHeight * 0.5 },
+          thickness: 0.5,
+          color: rgb(0.5, 0.5, 0.5),
+        });
+        page.drawText('Total Earnings:', {
           x: earningsX,
           y: yEarnings,
           size: this.fontSize,
-          font: fontRegular,
-          color: rgb(0, 0, 0),
+          font: fontBold,
+          color: rgb(0, 0.5, 0),
         });
-        page.drawText(formatCurrency(earning.amount), {
+        page.drawText(formatCurrency(totalEarning), {
           x: earningsX + 140,
           y: yEarnings,
           size: this.fontSize,
-          font: fontRegular,
-          color: rgb(0, 0, 0),
+          font: fontBold,
+          color: rgb(0, 0.5, 0),
         });
-        yEarnings -= lineHeight;
-      });
 
-      // Total Earnings
-      yEarnings -= lineHeight * 0.3;
-      page.drawLine({
-        start: { x: earningsX, y: yEarnings + lineHeight * 0.5 },
-        end: { x: earningsX + 200, y: yEarnings + lineHeight * 0.5 },
-        thickness: 0.5,
-        color: rgb(0.5, 0.5, 0.5),
-      });
-      page.drawText('Total Earnings:', {
-        x: earningsX,
-        y: yEarnings,
-        size: this.fontSize,
-        font: fontBold,
-        color: rgb(0, 0.5, 0),
-      });
-      page.drawText(formatCurrency(totalEarning), {
-        x: earningsX + 140,
-        y: yEarnings,
-        size: this.fontSize,
-        font: fontBold,
-        color: rgb(0, 0.5, 0),
-      });
+        // SECTION 6: Deductions (Right side)
+        yDeductions = drawSectionHeader('DEDUCTIONS', deductionsX, yDeductions, 120);
 
-      // SECTION 6: Deductions (Right side)
-      yDeductions = drawSectionHeader('DEDUCTIONS', deductionsX, yDeductions, 120);
-
-      if (deductions.length === 0) {
-        page.drawText('None', {
-          x: deductionsX,
-          y: yDeductions,
-          size: this.fontSize,
-          font: fontRegular,
-          color: rgb(0.5, 0.5, 0.5),
-        });
-        yDeductions -= lineHeight;
-      } else {
-        deductions.forEach((deduction) => {
-          page.drawText(`${deduction.category}:`, {
+        if (deductions.length === 0) {
+          page.drawText('None', {
             x: deductionsX,
             y: yDeductions,
             size: this.fontSize,
             font: fontRegular,
-            color: rgb(0, 0, 0),
-          });
-          page.drawText(formatCurrency(deduction.amount), {
-            x: deductionsX + 140,
-            y: yDeductions,
-            size: this.fontSize,
-            font: fontRegular,
-            color: rgb(0, 0, 0),
+            color: rgb(0.5, 0.5, 0.5),
           });
           yDeductions -= lineHeight;
+        } else {
+          deductions.forEach((deduction) => {
+            page.drawText(`${deduction.category}:`, {
+              x: deductionsX,
+              y: yDeductions,
+              size: this.fontSize,
+              font: fontRegular,
+              color: rgb(0, 0, 0),
+            });
+            page.drawText(formatCurrency(deduction.amount), {
+              x: deductionsX + 140,
+              y: yDeductions,
+              size: this.fontSize,
+              font: fontRegular,
+              color: rgb(0, 0, 0),
+            });
+            yDeductions -= lineHeight;
+          });
+        }
+
+        // Total Deductions
+        yDeductions -= lineHeight * 0.3;
+        page.drawLine({
+          start: { x: deductionsX, y: yDeductions + lineHeight * 0.5 },
+          end: { x: deductionsX + 200, y: yDeductions + lineHeight * 0.5 },
+          thickness: 0.5,
+          color: rgb(0.5, 0.5, 0.5),
         });
-      }
-
-      // Total Deductions
-      yDeductions -= lineHeight * 0.3;
-      page.drawLine({
-        start: { x: deductionsX, y: yDeductions + lineHeight * 0.5 },
-        end: { x: deductionsX + 200, y: yDeductions + lineHeight * 0.5 },
-        thickness: 0.5,
-        color: rgb(0.5, 0.5, 0.5),
-      });
-      page.drawText('Total Deductions:', {
-        x: deductionsX,
-        y: yDeductions,
-        size: this.fontSize,
-        font: fontBold,
-        color: rgb(0.8, 0, 0),
-      });
-      page.drawText(formatCurrency(totalDeduction), {
-        x: deductionsX + 140,
-        y: yDeductions,
-        size: this.fontSize,
-        font: fontBold,
-        color: rgb(0.8, 0, 0),
-      });
-
-      // ============================================
-      // ATTENDANCE SECTION (Full Width)
-      // ============================================
-      let yAttendance = Math.min(yEarnings, yDeductions) - lineHeight * 1.5;
-
-      yAttendance = drawSectionHeader('ATTENDANCE', this.margin, yAttendance, 120);
-
-      if (!Array.isArray(workingDays) || workingDays.length === 0) {
-        page.drawText('No working days configured for this period.', {
-          x: this.margin,
-          y: yAttendance,
+        page.drawText('Total Deductions:', {
+          x: deductionsX,
+          y: yDeductions,
           size: this.fontSize,
-          font: fontRegular,
-          color: rgb(0.45, 0.45, 0.45),
+          font: fontBold,
+          color: rgb(0.8, 0, 0),
         });
-        yAttendance -= lineHeight;
-      } else {
-        page.drawText(`${presentDays} present / ${absentDays} absent of ${totalWorkingDays} working days`, {
-          x: this.margin,
-          y: yAttendance,
+        page.drawText(formatCurrency(totalDeduction), {
+          x: deductionsX + 140,
+          y: yDeductions,
           size: this.fontSize,
-          font: fontRegular,
-          color: rgb(0, 0, 0),
+          font: fontBold,
+          color: rgb(0.8, 0, 0),
         });
-        yAttendance -= lineHeight;
 
-        const absentDates = workingDays.filter((d) => d.status !== 'present');
-        if (absentDates.length > 0) {
-          const absentText = `Absent: ${absentDates.map((d) => formatDateWithOrdinal(d.date)).join(', ')}`;
-          const clippedAbsentText = absentText.length > 150 ? `${absentText.slice(0, 147)}...` : absentText;
-          page.drawText(clippedAbsentText, {
+        // ============================================
+        // ATTENDANCE SECTION (Full Width)
+        // ============================================
+        let yAttendance = Math.min(yEarnings, yDeductions) - lineHeight * 1.5 - gap;
+
+        yAttendance = drawSectionHeader('ATTENDANCE', this.margin, yAttendance, 120);
+
+        if (!Array.isArray(workingDays) || workingDays.length === 0) {
+          page.drawText('No working days configured for this period.', {
             x: this.margin,
             y: yAttendance,
-            size: this.fontSize - 1,
+            size: this.fontSize,
             font: fontRegular,
-            color: rgb(0.8, 0, 0),
+            color: rgb(0.45, 0.45, 0.45),
           });
           yAttendance -= lineHeight;
-        }
-      }
-
-      // ============================================
-      // MONITORING VISITS SECTION (Full Width)
-      // ============================================
-      let yMonitoring = yAttendance - lineHeight * 0.5;
-
-      yMonitoring = drawSectionHeader('MONITORING VISITS', this.margin, yMonitoring, 170);
-
-      if (!Array.isArray(monitoringVisits) || monitoringVisits.length === 0) {
-        page.drawText('No monitoring visits in this period.', {
-          x: this.margin,
-          y: yMonitoring,
-          size: this.fontSize,
-          font: fontRegular,
-          color: rgb(0.45, 0.45, 0.45),
-        });
-        yMonitoring -= lineHeight;
-      } else {
-        const maxRows = 8;
-        const rowsToRender = monitoringVisits.slice(0, maxRows);
-
-        rowsToRender.forEach((visit) => {
-          const hasScore = !(visit?.score === null || visit?.score === undefined);
-          const scoreText = hasScore ? `${Number(visit.score).toFixed(2)}%` : '-';
-          const rowText = `${formatDateWithOrdinal(visit?.visit_date)} | ${visit?.school_name || '-'} | ${visit?.status || '-'} | Score: ${scoreText}`;
-          const clippedRowText = rowText.slice(0, 110);
-          page.drawText(clippedRowText, {
+        } else {
+          const attendanceText = `${presentDays} present / ${absentDays} absent of ${totalWorkingDays} working days`;
+          page.drawText(attendanceText, {
             x: this.margin,
-            y: yMonitoring,
+            y: yAttendance,
             size: this.fontSize,
             font: fontRegular,
             color: rgb(0, 0, 0),
           });
-          if (hasScore) {
-            const textWidth = fontRegular.widthOfTextAtSize(clippedRowText, this.fontSize);
-            drawScoreDots(page, this.margin + textWidth + 8, yMonitoring, visit.score);
-          }
-          yMonitoring -= lineHeight;
-        });
+          const attendancePct = totalWorkingDays ? (presentDays / totalWorkingDays) * 100 : 0;
+          const attendanceBarX = this.margin + fontRegular.widthOfTextAtSize(attendanceText, this.fontSize) + 14;
+          drawBar(attendanceBarX, yAttendance, 150, attendancePct);
+          page.drawText(`${Math.round(attendancePct)}%`, {
+            x: attendanceBarX + 158,
+            y: yAttendance,
+            size: this.fontSize - 1,
+            font: fontBold,
+            color: rgb(0, 0, 0),
+          });
+          yAttendance -= lineHeight;
 
-        if (monitoringVisits.length > maxRows) {
-          page.drawText(`... and ${monitoringVisits.length - maxRows} more visit(s)`, {
+          const absentDates = workingDays.filter((d) => d.status !== 'present');
+          if (absentDates.length > 0) {
+            const absentText = `Absent: ${absentDates.map((d) => formatDateWithOrdinal(d.date)).join(', ')}`;
+            const clippedAbsentText = absentText.length > 150 ? `${absentText.slice(0, 147)}...` : absentText;
+            page.drawText(clippedAbsentText, {
+              x: this.margin,
+              y: yAttendance,
+              size: this.fontSize - 1,
+              font: fontRegular,
+              color: rgb(0.8, 0, 0),
+            });
+            yAttendance -= lineHeight;
+          }
+        }
+
+        // ============================================
+        // MONITORING VISITS SECTION (Full Width)
+        // ============================================
+        let yMonitoring = yAttendance - lineHeight * 0.5 - gap;
+
+        yMonitoring = drawSectionHeader('MONITORING VISITS', this.margin, yMonitoring, 170);
+
+        // Space the sections below monitoring need (everything is one page):
+        // net payable box + footer, and the performance block if present.
+        const perfRow = performance?.teacher;
+        const perfMeasureSize = this.fontSize - 2;
+        const perfRowHeight = perfMeasureSize + 7;
+        const perfScored = perfRow
+          ? (perfRow.measures || []).filter((m) => m.applicable && m.score !== null && m.score !== undefined)
+          : [];
+        const perfHeight = perfRow
+          ? lineHeight * 0.5 + gap + lineHeight * 1.2 + Math.ceil(perfScored.length / 2) * perfRowHeight
+          : 0;
+        // footer text + box offset + the gap before the box
+        const bottomReserve = this.margin + 14 + 5 + lineHeight * 1.2 + gap;
+        const monitoringRowsFit = Math.floor((yMonitoring - bottomReserve - perfHeight) / lineHeight);
+
+        if (!Array.isArray(monitoringVisits) || monitoringVisits.length === 0) {
+          page.drawText('No monitoring visits in this period.', {
             x: this.margin,
             y: yMonitoring,
-            size: this.fontSize - 1,
+            size: this.fontSize,
             font: fontRegular,
             color: rgb(0.45, 0.45, 0.45),
           });
           yMonitoring -= lineHeight;
-        }
-      }
-
-      // ============================================
-      // PERFORMANCE SECTION (teachers only, Full Width)
-      // ============================================
-      const perfRow = performance?.teacher;
-      if (perfRow) {
-        yMonitoring -= lineHeight * 0.5;
-        yMonitoring = drawSectionHeader('PERFORMANCE', this.margin, yMonitoring, 120);
-
-        const ordinalOf = (n) => {
-          const rem = n % 100;
-          if (rem >= 11 && rem <= 13) return `${n}th`;
-          return `${n}${{ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'}`;
-        };
-        let overallText;
-        if (perfRow.overall_score === null || perfRow.overall_score === undefined) {
-          overallText = 'No score: nothing was due in this period.';
         } else {
-          overallText = `Overall: ${Number(perfRow.overall_score).toFixed(1)} / 100  -  ${perfRow.band_label || ''}`;
-          if (performance.show_rank && perfRow.rank && perfRow.out_of) {
-            overallText += `  (${ordinalOf(perfRow.rank)} of ${perfRow.out_of} teachers)`;
-          }
-        }
-        page.drawText(overallText, {
-          x: this.margin,
-          y: yMonitoring,
-          size: this.fontSize,
-          font: fontBold,
-          color: rgb(0, 0, 0),
-        });
-        yMonitoring -= lineHeight;
+          // Up to 8 rows, fewer if the page would overflow (one line kept for "... and N more")
+          const fitRows = monitoringVisits.length > monitoringRowsFit ? monitoringRowsFit - 1 : monitoringRowsFit;
+          const maxRows = Math.max(1, Math.min(8, fitRows));
+          const rowsToRender = monitoringVisits.slice(0, maxRows);
 
-        // Scored measures, two per line: "Lesson plans: 53.2 (111/111, 104 late)"
-        const scored = (perfRow.measures || []).filter((m) => m.applicable && m.score !== null && m.score !== undefined);
-        const columnWidth = (this.pageWidth - this.margin * 2) / 2;
-        const measureSize = this.fontSize - 1;
-        for (let i = 0; i < scored.length; i += 2) {
-          const rowY = yMonitoring;
-          [scored[i], scored[i + 1]].forEach((m, col) => {
-            if (!m) return;
-            const late = m.late ? `, ${m.late} late` : '';
-            const text = `${m.label}: ${Number(m.score).toFixed(1)} (${m.done}/${m.due}${late})`;
-            page.drawText(text.slice(0, 60), {
-              x: this.margin + col * columnWidth,
-              y: rowY,
-              size: measureSize,
+          rowsToRender.forEach((visit) => {
+            const hasScore = !(visit?.score === null || visit?.score === undefined);
+            const scoreText = hasScore ? `${Number(visit.score).toFixed(2)}%` : '-';
+            const rowText = `${formatDateWithOrdinal(visit?.visit_date)} | ${visit?.school_name || '-'} | ${visit?.status || '-'} | Score: ${scoreText}`;
+            const clippedRowText = rowText.slice(0, 110);
+            page.drawText(clippedRowText, {
+              x: this.margin,
+              y: yMonitoring,
+              size: this.fontSize,
               font: fontRegular,
               color: rgb(0, 0, 0),
             });
+            if (hasScore) {
+              const textWidth = fontRegular.widthOfTextAtSize(clippedRowText, this.fontSize);
+              drawScoreDots(page, this.margin + textWidth + 8, yMonitoring, visit.score);
+            }
+            yMonitoring -= lineHeight;
           });
-          yMonitoring -= lineHeight;
+
+          if (monitoringVisits.length > maxRows) {
+            page.drawText(`... and ${monitoringVisits.length - maxRows} more visit(s)`, {
+              x: this.margin,
+              y: yMonitoring,
+              size: this.fontSize - 1,
+              font: fontRegular,
+              color: rgb(0.45, 0.45, 0.45),
+            });
+            yMonitoring -= lineHeight;
+          }
         }
 
-        page.drawText('Worked out from work recorded in the app (done / due; late = half credit). For information; it does not change pay.', {
-          x: this.margin,
-          y: yMonitoring,
-          size: measureSize - 1,
-          font: fontRegular,
-          color: rgb(0.45, 0.45, 0.45),
+        // ============================================
+        // PERFORMANCE SECTION (teachers only, compact: score on the heading line,
+        // measures in two columns with tight spacing so the page never overflows)
+        // ============================================
+        if (perfRow) {
+          yMonitoring -= lineHeight * 0.5 + gap;
+          page.drawText('PERFORMANCE', {
+            x: this.margin, y: yMonitoring, size: this.fontSize + 1, font: fontBold, color: sectionHeaderColor,
+          });
+          page.drawLine({
+            start: { x: this.margin, y: yMonitoring - 3 },
+            end: { x: this.margin + 120, y: yMonitoring - 3 },
+            thickness: 0.5,
+            color: sectionHeaderColor,
+          });
+
+          // Overall score + band, with a bar. (Position among teachers is not
+          // printed: it can change until the month is final.)
+          const hasOverall = !(perfRow.overall_score === null || perfRow.overall_score === undefined);
+          const overallText = hasOverall
+            ? `${Number(perfRow.overall_score).toFixed(1)} / 100  -  ${perfRow.band_label || ''}`
+            : 'No score (nothing was due in this period)';
+          const overallX = this.margin + 135;
+          page.drawText(overallText, {
+            x: overallX, y: yMonitoring, size: this.fontSize, font: fontBold, color: rgb(0, 0, 0),
+          });
+          if (hasOverall) {
+            drawBar(overallX + fontBold.widthOfTextAtSize(overallText, this.fontSize) + 12, yMonitoring, 140,
+              perfRow.overall_score, 8);
+          }
+          yMonitoring -= lineHeight * 1.2;
+
+          // Measures, two per line: label | bar | "53.2 (111/111)"
+          // Short labels so two columns fit on the page
+          const PDF_MEASURE_LABELS = {
+            lesson_plans: 'Lesson plans',
+            attendance_marked: 'Attendance marked',
+            topic_achieved: 'Topic recorded',
+            progress_images: 'Progress images',
+            student_reports: 'Student reports',
+            tasks: 'Tasks',
+            own_attendance: 'Own attendance',
+            weekly_checkin: 'Weekly check-in',
+          };
+          const columnWidth = (this.pageWidth - this.margin * 2) / 2;
+          const fitText = (text, size, maxWidth) => {
+            let t = text;
+            while (t.length > 3 && fontRegular.widthOfTextAtSize(t, size) > maxWidth) t = t.slice(0, -1);
+            return t === text ? t : `${t.slice(0, -1)}.`;
+          };
+          for (let i = 0; i < perfScored.length; i += 2) {
+            const rowY = yMonitoring;
+            for (let col = 0; col < 2; col += 1) {
+              const m = perfScored[i + col];
+              if (!m) continue;
+              const x0 = this.margin + col * columnWidth;
+              page.drawText(fitText(PDF_MEASURE_LABELS[m.key] || m.label, perfMeasureSize, 98), {
+                x: x0, y: rowY, size: perfMeasureSize, font: fontRegular, color: rgb(0, 0, 0),
+              });
+              drawBar(x0 + 102, rowY, 62, m.score);
+              page.drawText(`${Number(m.score).toFixed(1)} (${m.done}/${m.due})`, {
+                x: x0 + 170, y: rowY, size: perfMeasureSize - 1, font: fontBold, color: rgb(0, 0, 0),
+              });
+            }
+            yMonitoring -= perfRowHeight;
+          }
+        }
+
+        // ============================================
+        // NET PAYABLE SECTION (Highlighted Box)
+        // ============================================
+        yPosition = yMonitoring - lineHeight * 1.2 - gap;
+
+        // Draw highlighted box for Net Payable
+        const boxWidth = 250;
+        const boxHeight = 35;
+        const boxX = (this.pageWidth - boxWidth) / 2;
+        const boxY = yPosition - 5;
+
+        // Box background
+        page.drawRectangle({
+          x: boxX,
+          y: boxY,
+          width: boxWidth,
+          height: boxHeight,
+          color: rgb(0.95, 0.95, 1), // Light blue background
+          borderColor: rgb(0, 0, 0.6),
+          borderWidth: 1,
         });
-        yMonitoring -= lineHeight;
-      }
 
-      // ============================================
-      // NET PAYABLE SECTION (Highlighted Box)
-      // ============================================
-      yPosition = yMonitoring - lineHeight * 1.2;
+        // Net Payable text (centered in box)
+        const netPayText = `NET PAYABLE: ${formatCurrency(netPay)}`;
+        const netPayWidth = fontBold.widthOfTextAtSize(netPayText, this.fontSize + 2);
+        page.drawText(netPayText, {
+          x: boxX + (boxWidth - netPayWidth) / 2,
+          y: boxY + 12,
+          size: this.fontSize + 2,
+          font: fontBold,
+          color: rgb(0, 0, 0.6),
+        });
 
-      // Draw highlighted box for Net Payable
-      const boxWidth = 250;
-      const boxHeight = 35;
-      const boxX = (this.pageWidth - boxWidth) / 2;
-      const boxY = yPosition - 5;
+        return boxY;
+      };
 
-      // Box background
-      page.drawRectangle({
-        x: boxX,
-        y: boxY,
-        width: boxWidth,
-        height: boxHeight,
-        color: rgb(0.95, 0.95, 1), // Light blue background
-        borderColor: rgb(0, 0, 0.6),
-        borderWidth: 1,
-      });
-
-      // Net Payable text (centered in box)
-      const netPayText = `NET PAYABLE: ${formatCurrency(netPay)}`;
-      const netPayWidth = fontBold.widthOfTextAtSize(netPayText, this.fontSize + 2);
-      page.drawText(netPayText, {
-        x: boxX + (boxWidth - netPayWidth) / 2,
-        y: boxY + 12,
-        size: this.fontSize + 2,
-        font: fontBold,
-        color: rgb(0, 0, 0.6),
-      });
+      const measuringPage = {
+        drawText() {}, drawLine() {}, drawRectangle() {}, drawEllipse() {}, drawImage() {},
+      };
+      page = measuringPage;
+      const naturalBottom = drawContent(0);
+      const lowestBoxY = this.margin + 22; // just above the footer line
+      const gapCount = performance?.teacher ? 5 : 4;
+      const gap = Math.max(0, Math.min(40, (naturalBottom - lowestBoxY) / gapCount));
+      page = realPage;
+      drawContent(gap);
 
       // Footer
       const salaryFooterText = "This is a system generated salary slip and doesn't require signature.";
