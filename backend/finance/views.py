@@ -4,7 +4,7 @@ from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.exceptions import ValidationError
 from .permissions import IsAdminUser
 from django.utils.timezone import now
-from django.db.models import Sum, Q, Count
+from django.db.models import Sum, Q, Count, F
 from rest_framework.response import Response
 from rest_framework.decorators import api_view, action
 from rest_framework import status
@@ -235,6 +235,95 @@ class AccountViewSet(ModelViewSet):
         request.data["current_balance"] = 0
         return super().create(request, *args, **kwargs)
 
+    def destroy(self, request, *args, **kwargs):
+        """Refuse to delete an account that still has transactions (they would lose their account)."""
+        account = self.get_object()
+        used = Transaction.objects.filter(Q(from_account=account) | Q(to_account=account)).count()
+        if used:
+            return Response(
+                {"error": f'"{account.account_name}" has {used} transaction(s). Delete or move them first.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
+
+
+def _ledger_delta(txn, account_ids):
+    """Net effect of a transaction on the given set of accounts (mirrors Transaction._apply_balance_changes)."""
+    amt = txn.amount
+    f, t = txn.from_account_id, txn.to_account_id
+    if txn.category in ("Loan Received", "Loan Paid") and f and t:
+        pairs = ((f, -amt), (t, amt))
+    elif txn.transaction_type == "Income" and t:
+        pairs = ((t, amt),)
+    elif txn.transaction_type == "Expense" and f:
+        pairs = ((f, -amt),)
+    elif txn.transaction_type == "Transfer" and f and t:
+        pairs = ((f, -amt), (t, amt))
+    else:
+        pairs = ()
+    return sum((d for acc, d in pairs if acc in account_ids), Decimal("0"))
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated, IsAdminUser])
+def ledger(request):
+    """
+    Combined ledger: withdrawal / deposit / running balance.
+    ?account=all (default: all Cash + Bank accounts) or an account id; optional start_date, end_date (YYYY-MM-DD).
+    Movements between accounts in the same view cancel out and are skipped.
+    """
+    account_param = request.query_params.get("account", "all")
+    if account_param == "all":
+        account_ids = set(Account.objects.exclude(account_type="Person").values_list("id", flat=True))
+    else:
+        account_ids = {int(account_param)}
+    start = request.query_params.get("start_date")
+    end = request.query_params.get("end_date")
+
+    txns = (Transaction.objects
+            .filter(Q(from_account_id__in=account_ids) | Q(to_account_id__in=account_ids))
+            .select_related("from_account", "to_account", "school")
+            .order_by(F("date").asc(nulls_first=True), "id"))
+    if end:
+        txns = txns.filter(date__lte=end)
+
+    balance = Decimal("0")
+    opening = Decimal("0")
+    rows = []
+    total_dep = total_wd = Decimal("0")
+    for txn in txns:
+        delta = _ledger_delta(txn, account_ids)
+        if delta == 0:
+            continue
+        balance += delta
+        if start and (txn.date is None or str(txn.date) < start):
+            opening = balance
+            continue
+        dep = delta if delta > 0 else Decimal("0")
+        wd = -delta if delta < 0 else Decimal("0")
+        total_dep += dep
+        total_wd += wd
+        rows.append({
+            "id": txn.id,
+            "date": txn.date,
+            "type": txn.transaction_type,
+            "category": txn.category,
+            "from_account": txn.from_account.account_name if txn.from_account else None,
+            "to_account": txn.to_account.account_name if txn.to_account else None,
+            "school": txn.school.name if txn.school else None,
+            "notes": txn.notes,
+            "withdrawal": float(wd),
+            "deposit": float(dep),
+            "balance": float(balance),
+        })
+    return Response({
+        "opening_balance": float(opening),
+        "closing_balance": float(balance),
+        "total_deposit": float(total_dep),
+        "total_withdrawal": float(total_wd),
+        "rows": rows,
+    })
+
 @api_view(["GET"])
 def finance_summary(request):
     """Live summary of income, expenses, loans, and account balances (never cached)."""
@@ -258,7 +347,7 @@ def finance_summary(request):
     ).aggregate(Sum("amount"))["amount__sum"] or 0
     loans = total_loans_received - total_loans_paid
 
-    accounts = Account.objects.values("account_name", "current_balance")
+    accounts = Account.objects.order_by("account_name").values("id", "account_name", "account_type", "current_balance")
 
     summary = {
         "income": income,

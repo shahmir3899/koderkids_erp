@@ -46,6 +46,8 @@ import { MonthlyTrendsChart } from '../components/finance/MonthlyTrendsChart';
 import { CashFlowChart } from '../components/finance/CashFlowChart';
 import { AccountBalanceSelector } from '../components/finance/AccountBalanceSelector';
 import { ExpenseCategoriesPie } from '../components/finance/ExpenseCategoriesPie';
+import { AccountManager } from '../components/finance/AccountManager';
+import { LedgerView } from '../components/finance/LedgerView';
 
 
 // Styles - responsive helper function
@@ -211,12 +213,6 @@ function FinanceDashboard() {
     [summary.income, summary.expenses]
   );
 
-  // Total Account Balance
-  const totalBalance = useMemo(
-    () => summary.accounts.reduce((acc, account) => acc + account.current_balance, 0),
-    [summary.accounts]
-  );
-
   // Custom Tooltip for Chart
   const CustomTooltip = ({ active, payload }) => {
     if (active && payload && payload.length) {
@@ -326,52 +322,12 @@ function FinanceDashboard() {
             {/* ============================================ */}
             {/* EXISTING: ACCOUNT BALANCES TABLE */}
             {/* ============================================ */}
-            <CollapsibleSection title="Account Balances" defaultOpen={false}>
-              <DataTable
-                data={summary.accounts}
-                loading={false}
-                columns={[
-                  {
-                    key: 'account_name',
-                    label: 'Account Name',
-                    sortable: true,
-                  },
-                  {
-                    key: 'account_type',
-                    label: 'Type',
-                    sortable: true,
-                    render: (value) => (
-                      <span style={styles.accountTypeBadge(value)}>
-                        {value}
-                      </span>
-                    ),
-                  },
-                  {
-                    key: 'current_balance',
-                    label: 'Balance',
-                    sortable: true,
-                    align: 'right',
-                    render: (value) => (
-                      <span style={styles.balanceValue(value)}>
-                        PKR {value.toLocaleString()}
-                      </span>
-                    ),
-                  },
-                ]}
-                emptyMessage="No accounts available"
-                striped
-                hoverable
-              />
+            <CollapsibleSection title="Accounts - Add / Delete" defaultOpen>
+              <AccountManager accounts={summary.accounts} onChange={() => refetch(true)} />
+            </CollapsibleSection>
 
-              {/* Total Balance Summary */}
-              {summary.accounts.length > 0 && (
-                <div style={styles.totalBalanceCard}>
-                  <span>Total Balance:</span>
-                  <span style={styles.totalBalanceAmount}>
-                    PKR {totalBalance.toLocaleString()}
-                  </span>
-                </div>
-              )}
+            <CollapsibleSection title="Ledger - Withdrawal / Deposit / Balance" defaultOpen>
+              <LedgerView accounts={summary.accounts} />
             </CollapsibleSection>
 
             {/* ============================================ */}
