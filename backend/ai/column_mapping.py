@@ -178,6 +178,7 @@ def parse_mapped(grid: List[List[Any]], mapping: Dict[str, Any]) -> Dict[str, An
     type_values = mapping.get('type_values') or {}
     body = grid[header_row + 1:]
     notes = []
+    flip_balance = False
 
     if layout == 'debit_credit':
         debit_col, credit_col = _col(mapping, 'debit'), _col(mapping, 'credit')
@@ -188,8 +189,16 @@ def parse_mapped(grid: List[List[Any]], mapping: Dict[str, Any]) -> Dict[str, An
     else:
         amount_col = _col(mapping, 'amount')
         positive = mapping.get('positive') or 'auto'
-        if positive == 'auto':
-            rising = _positive_is_in(body, amount_col, balance_col) if balance_col is not None else None
+        rising = _positive_is_in(body, amount_col, balance_col) if balance_col is not None else None
+        if positive in ('in', 'out'):
+            # The user's choice wins. A Balance that moves the other way is kept from the opposite
+            # side (what was spent, not what is left), so its sign is reversed too; otherwise
+            # parse_table would "correct" every row back to match it.
+            flip_balance = rising is not None and rising != (positive == 'in')
+            if flip_balance:
+                notes.append(f'A positive amount was read as money {positive}, as you chose. The Balance column '
+                             'moves the other way, so its sign was reversed to match.')
+        else:
             if rising is None:
                 positive = 'out'
                 notes.append(('No Balance column was chosen, so ' if balance_col is None else
@@ -206,6 +215,10 @@ def parse_mapped(grid: List[List[Any]], mapping: Dict[str, Any]) -> Dict[str, An
             into = (value > 0) == (positive == 'in')
             return (abs(value), None) if into else (None, abs(value))
 
+    def balance_of(r):
+        value = parse_amount(_cell(r, balance_col))
+        return -value if flip_balance and value is not None else value
+
     std = [['Date', 'Description', 'Deposit', 'Withdrawal', 'Balance']]
     hints = {}
     for r in body:
@@ -214,10 +227,10 @@ def parse_mapped(grid: List[List[Any]], mapping: Dict[str, Any]) -> Dict[str, An
             # A balance-only row (e.g. the opening balance) still anchors the balance check.
             if parse_amount(_cell(r, balance_col)) is not None and parse_date(_cell(r, date_col)):
                 std.append([_cell(r, date_col), _text(_cell(r, desc_cols[0])) if desc_cols else '', None, None,
-                            _cell(r, balance_col)])
+                            balance_of(r)])
             continue
         desc = ' - '.join(t for t in (_text(_cell(r, c)) for c in desc_cols) if t and t.lower() != 'no category')
-        std.append([_cell(r, date_col), desc, into, out, _cell(r, balance_col)])
+        std.append([_cell(r, date_col), desc, into, out, balance_of(r)])
         key = (parse_date(_cell(r, date_col)), into or ZERO, out or ZERO)
         hints.setdefault(key, []).append(_text(_cell(r, type_col)))
 

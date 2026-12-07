@@ -23,6 +23,9 @@ import {
 const money = (n) =>
   `PKR ${Math.abs(Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+// Balances can be negative; money() alone drops the sign.
+const signedMoney = (n) => `${Number(n) < 0 ? '−' : ''}${money(n)}`;
+
 const TYPES_FOR = { in: ['Income', 'Transfer'], out: ['Expense', 'Transfer'] };
 // Statement rows the user decides on (unreadable rows are asked about, not dropped).
 const REVIEWABLE = ['new', 'earlier', 'unreadable'];
@@ -400,8 +403,8 @@ export const ReconciliationWizard = ({
           </span>
         </div>
         <div style={styles.barRow}>
-          <span>Statement closing: <strong>{b.statement_closing == null ? '—' : money(b.statement_closing)}</strong></span>
-          <span>System: <strong>{money(b.system_balance)}</strong></span>
+          <span>Statement closing: <strong>{b.statement_closing == null ? '—' : signedMoney(b.statement_closing)}</strong></span>
+          <span>System: <strong>{signedMoney(b.system_balance)}</strong></span>
           <span
             style={{
               ...styles.badge,
@@ -542,14 +545,14 @@ export const ReconciliationWizard = ({
             </label>
           </div>
           {current.balance != null && (
-            <p style={styles.hint}>Statement running balance after this row: {money(current.balance)}</p>
+            <p style={styles.hint}>Statement running balance after this row: {signedMoney(current.balance)}</p>
           )}
           {current.balance != null && booksBalance && booksBalance.date === current.date && (() => {
             const gap = Number(current.balance) - Number(booksBalance.books_balance);
             const agree = Math.abs(gap) < 0.01;
             return (
               <p style={{ ...styles.hint, color: agree ? '#6EE7B7' : '#FCD34D' }}>
-                Your books at the end of {current.date}: {money(booksBalance.books_balance)}{' '}
+                Your books at the end of {current.date}: {signedMoney(booksBalance.books_balance)}{' '}
                 {agree
                   ? '✓ agrees with the statement'
                   : `⚠ ${gap > 0 ? 'short' : 'over'} by ${money(gap)} (other rows on the same day can cause a temporary gap)`}

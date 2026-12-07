@@ -41,7 +41,7 @@ const str = (v) => (v === null || v === undefined ? '' : String(v));
 
 const TYPE_MODES = [
   { value: 'column', label: 'From a column of the file' },
-  { value: 'direction', label: 'Money in = Income, money out = Expense' },
+  { value: 'direction', label: 'Money in = Income, money out = Expense', inverse: '+ amount = Expense, − amount = Income' },
   { value: 'ask', label: 'Ask me on every row' },
 ];
 
@@ -208,11 +208,11 @@ export function ColumnPicker({ preview, busy, onStart, onGuess, onCancel, accoun
           <>
             {select('amount', '+/− Amount')}
             <label style={s.label}>
-              A positive amount means
-              <select aria-label="A positive amount means" style={s.input} value={m.positive} onChange={set('positive')}>
+              What + and − mean
+              <select aria-label="What + and − mean" style={s.input} value={m.positive} onChange={set('positive')}>
                 <option style={opt} value="auto">Work it out from Balance</option>
-                <option style={opt} value="in">Money in</option>
-                <option style={opt} value="out">Money out</option>
+                <option style={opt} value="in">+ is money in, − is money out</option>
+                <option style={opt} value="out">+ is money out, − is money in (inverse)</option>
               </select>
             </label>
           </>
@@ -225,7 +225,7 @@ export function ColumnPicker({ preview, busy, onStart, onGuess, onCancel, accoun
           {TYPE_MODES.map((t) => (
             <button key={t.value} type="button" aria-pressed={m.type_mode === t.value} style={s.layout(m.type_mode === t.value)}
               onClick={() => setM({ ...m, type_mode: t.value })}>
-              {t.label}
+              {t.inverse && m.layout === 'signed' && m.positive === 'out' ? t.inverse : t.label}
             </button>
           ))}
         </div>

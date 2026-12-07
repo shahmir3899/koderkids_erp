@@ -114,6 +114,23 @@ class ColumnMappingApiTests(TestCase):
         self.assertEqual(res.status_code, 400)
 
 
+class InverseSignTests(SimpleTestCase):
+    MAPPING = {'header_row': 0, 'layout': 'signed', 'type_mode': 'direction', 'date': 1, 'description': [3],
+               'amount': 2, 'balance': 4}
+
+    def test_the_users_sign_wins_over_the_balance_column(self):
+        result = parse_mapped(SIGNED, {**self.MAPPING, 'positive': 'out'})
+        txns = result['transactions']
+        self.assertEqual([(t['deposit'], t['withdrawal']) for t in txns],
+                         [(D('0'), D('500')), (D('200'), D('0')), (D('0'), D('1000'))])
+        self.assertEqual([t['type_rule']['type'] for t in txns], ['Expense', 'Income', 'Expense'])
+        self.assertEqual(result['closing_balance'], D('-1300'))
+        self.assertFalse(any(t['balance_ok'] is False for t in txns))
+
+    def test_a_sign_that_agrees_leaves_the_balance_alone(self):
+        self.assertEqual(parse_mapped(SIGNED, {**self.MAPPING, 'positive': 'in'})['closing_balance'], D('1300'))
+
+
 class TypeRuleTests(SimpleTestCase):
     BASE = {'header_row': 0, 'layout': 'signed', 'date': 1, 'description': [3], 'amount': 2, 'balance': 4,
             'positive': 'auto'}

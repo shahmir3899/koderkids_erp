@@ -196,7 +196,7 @@ test('a spreadsheet asks which columns to use and sends that mapping', async () 
   expect(service.startReconciliation).not.toHaveBeenCalled();
 
   fireEvent.click(screen.getByRole('button', { name: /2 columns/ }));
-  fireEvent.change(screen.getByLabelText('A positive amount means'), { target: { value: 'in' } });
+  fireEvent.change(screen.getByLabelText('What + and − mean'), { target: { value: 'in' } });
 
   // The type rule must be chosen; nothing is assumed.
   fireEvent.click(screen.getByText('Read with these columns'));
