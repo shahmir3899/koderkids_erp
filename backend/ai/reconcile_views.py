@@ -209,6 +209,14 @@ class ReconcileBalanceAtView(_AdminView):
                          'books_balance': float(rec.system_balance_as_of(session.account, day))})
 
 
+class ReconcileFullReportView(_AdminView):
+    """GET /api/ai/reconcile/<id>/full/ -> two-way comparison of the statement and the books (read-only)."""
+
+    def get(self, request, pk):
+        from .full_reconciliation import full_report
+        return Response(full_report(self._session(pk)))
+
+
 class ReconcileAdjustView(_AdminView):
     """POST /api/ai/reconcile/<id>/adjust/  {confirm: true, expected_difference: "123.45"}"""
     parser_classes = [JSONParser]

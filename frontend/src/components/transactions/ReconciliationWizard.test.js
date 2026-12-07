@@ -1,10 +1,15 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import ReconciliationWizard from './ReconciliationWizard';
+import axios from 'axios';
 import * as service from '../../services/reconcileService';
 
 jest.mock('react-toastify', () => ({ toast: { success: jest.fn(), warn: jest.fn() } }));
+jest.mock('axios', () => ({ get: jest.fn(), delete: jest.fn() }));
+jest.mock('../../api', () => ({ API_URL: 'http://api', getAuthHeaders: () => ({}) }));
 jest.mock('../../services/reconcileService', () => ({
+  getFullReport: jest.fn(),
+  getReconciliation: jest.fn(),
   getStatementColumns: jest.fn(),
   skipEarlierRows: jest.fn(),
   getBooksBalanceAt: jest.fn(() => Promise.resolve({ ok: true, data: { date: '2026-03-02', books_balance: 14100 } })),
@@ -54,12 +59,17 @@ const start = async (lines, response = null) => {
       expenseCategories={['Salaries', 'Rent']}
     />
   );
-  fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '3' } });
+  pickAccount('Account', 'Bank Islami');
   const file = new File(['x'], 's.pdf', { type: 'application/pdf' });
   fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [file] } });
   fireEvent.click(screen.getByText('Read statement'));
   await screen.findByText(/Entry \d+ of \d+/);
   return container;
+};
+
+const pickAccount = (label, name) => {
+  fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${label}:`) }));
+  fireEvent.click(screen.getByRole('option', { name }));
 };
 
 const select = (label) => screen.getByLabelText(label);
@@ -154,7 +164,7 @@ test('a row can be entered as a transfer to another account', async () => {
   expect(await screen.findByText('Choose the other account for this transfer.')).toBeInTheDocument();
   expect(service.reconcileLineAction).not.toHaveBeenCalled();
 
-  fireEvent.change(select('Sent to account'), { target: { value: '4' } });
+  pickAccount('Sent to account', 'Cash in Hand');
   expect(screen.getByText(/from Bank Islami to Cash in Hand/)).toBeInTheDocument();
   fireEvent.click(screen.getByText(/Approve/));
   await waitFor(() => expect(service.reconcileLineAction).toHaveBeenCalled());
@@ -183,7 +193,7 @@ test('a spreadsheet asks which columns to use and sends that mapping', async () 
     suggestion: { type: 'Income', review: [] } })]) });
   const { container } = render(<ReconciliationWizard accounts={[{ id: 3, account_name: 'Bank Islami' },
     { id: 5, account_name: 'Koder Kids' }]} />);
-  fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '3' } });
+  pickAccount('Account', 'Bank Islami');
   const file = new File(['x'], 'ledger.xlsx');
   fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [file] } });
   fireEvent.click(screen.getByText('Read statement'));
@@ -230,4 +240,40 @@ test('rows from before the sync point can all be skipped at once', async () => {
   service.skipEarlierRows.mockResolvedValue({ ok: true, data: { ...session([{ ...earlier, status: 'skipped' }]), skipped_earlier: 1 } });
   fireEvent.click(screen.getByText('Skip all 1'));
   await waitFor(() => expect(service.skipEarlierRows).toHaveBeenCalledWith(7));
+});
+
+test('full reconciliation lists extra entries, explains the gap and deletes only after confirming', async () => {
+  const pending = line({ bucket: 'new', withdrawal: 900, suggestion: { type: 'Expense', category: 'Rent', review: [] } });
+  await start([pending]);
+  service.getReconciliation.mockResolvedValue({ ok: true, data: session([pending]) });
+  axios.delete.mockResolvedValue({});
+  const entry = { id: 41, date: '2026-03-05', type: 'Income', category: 'Fees', notes: 'Twice', amount: 200, effect: 200 };
+  service.getFullReport.mockResolvedValue({ ok: true, data: {
+    matched: 5, rows: 6, period: { from: '2026-03-01', to: '2026-03-31' }, before_count: 0, differing: [],
+    missing: [{ id: 1, date: '2026-03-02', description: 'Smudged row', deposit: 0, withdrawal: 900, status: 'pending' }],
+    extra: [{ ...entry, likely_duplicate: true }, { ...entry, id: 42, notes: 'Cash fee', likely_duplicate: false }],
+    books_balance: 1300, statement_closing: 0,
+    gap: { difference: -1300, missing: -900, extra: -400, differing: 0, before: 0, stored_balance: 0, unexplained: 0 },
+  } });
+  fireEvent.click(screen.getByText('Full reconciliation'));
+  expect(await screen.findByText('In your books, not on the statement (2)')).toBeInTheDocument();
+  expect(screen.getByText('Likely duplicate')).toBeInTheDocument();
+  expect(screen.getByText('−PKR 1,300.00')).toBeInTheDocument();
+
+  // The A shortcut must not approve a row hidden behind the report.
+  fireEvent.keyDown(window, { key: 'a' });
+  expect(service.reconcileLineAction).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByLabelText('Keep entry 42'));
+  expect(screen.getByText('In your books, not on the statement (1)')).toBeInTheDocument();
+  const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  fireEvent.click(screen.getByLabelText('Delete entry 41'));
+  expect(axios.delete).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText('Delete entry 41'));
+  await waitFor(() => expect(service.getReconciliation).toHaveBeenCalledWith(7));
+  expect(axios.delete.mock.calls[0][0]).toBe('http://api/api/income/41/');
+  confirm.mockRestore();
+
+  fireEvent.click(screen.getByText('Review'));
+  expect(await screen.findByText(/Entry 1 of 1/)).toBeInTheDocument();
 });

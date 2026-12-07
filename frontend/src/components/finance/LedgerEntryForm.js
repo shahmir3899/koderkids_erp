@@ -1,6 +1,7 @@
 // Quick add / edit of one ledger entry (Income, Expense or Transfer), shown as a small dialog.
 import React, { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
+import { accountLabel } from '../common/ui/AccountSelect';
 import { API_URL, getAuthHeaders } from '../../api';
 
 // Endpoint per type; the Transaction model moves the account balances on save/delete.
@@ -116,7 +117,7 @@ export function LedgerEntryForm({ entry, accounts = [], defaultAccountId, onClos
       <select aria-label={label} style={s.input} value={form[field]} onChange={set(field)}>
         <option style={opt} value="">{optional ? 'None' : 'Select account…'}</option>
         {ownAccounts.map((a) => (
-          <option style={opt} key={a.id} value={a.id}>{a.account_name} ({a.account_type})</option>
+          <option style={opt} key={a.id} value={a.id}>{accountLabel(a)}</option>
         ))}
       </select>
     </label>
@@ -177,7 +178,7 @@ export function LedgerEntryForm({ entry, accounts = [], defaultAccountId, onClos
   };
 
   return (
-    <div style={s.overlay} onClick={onClose}>
+    <div className="kk-panel" style={s.overlay} onClick={onClose}>
       <form style={s.box} onClick={(e) => e.stopPropagation()} onSubmit={save} aria-label="Ledger entry">
         <h3 style={{ marginTop: 0 }}>{editing ? 'Edit entry' : 'Add entry'}</h3>
 

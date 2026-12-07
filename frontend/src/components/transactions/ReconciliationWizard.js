@@ -7,8 +7,11 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'react-toastify';
+import { AccountSelect } from '../common/ui/AccountSelect';
 import { ColumnPicker } from './ColumnPicker';
+import { FullReconciliation } from './FullReconciliation';
 import {
+  getReconciliation,
   getStatementColumns,
   startReconciliation,
   getOpenReconciliation,
@@ -53,6 +56,8 @@ export const ReconciliationWizard = ({
   const [file, setFile] = useState(null);
   const [columns, setColumns] = useState(null); // spreadsheet column picker data
   const [session, setSession] = useState(null);
+  const [mode, setMode] = useState('quick'); // 'quick' = missing rows only, 'full' = both ways
+  const [showFull, setShowFull] = useState(false);
   const [resumable, setResumable] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -167,6 +172,7 @@ export const ReconciliationWizard = ({
     setBusy(false);
     if (!res.ok) return setError(res.error);
     setSession(res.data);
+    setShowFull(mode === 'full');
     setViewId(null);
     setFile(null);
     setColumns(null);
@@ -268,7 +274,7 @@ export const ReconciliationWizard = ({
   // Keyboard: A = approve, S = skip (ignored while typing in a field).
   useEffect(() => {
     const onKey = (e) => {
-      if (!current || !isPending || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (showFull || !current || !isPending || e.metaKey || e.ctrlKey || e.altKey) return;
       const tag = (e.target.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
       if (e.key === 'a' || e.key === 'A') approve();
@@ -276,7 +282,7 @@ export const ReconciliationWizard = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [current, isPending, approve, skip]);
+  }, [current, isPending, approve, skip, showFull]);
 
   const handleAdjust = async () => {
     setBusy(true);
@@ -311,6 +317,7 @@ export const ReconciliationWizard = ({
     if (!res.ok) return setError(res.error);
     toast.success('Reconciliation finished');
     setSession(null);
+    setShowFull(false);
     if (onRefresh) onRefresh();
   };
 
@@ -318,25 +325,31 @@ export const ReconciliationWizard = ({
   if (!session) {
     return (
       <div style={styles.wrap}>
-        <h3 style={styles.h3}>1. Choose the account and upload its statement</h3>
-        <label style={styles.label}>
+        <h3 style={{ ...styles.h3, marginTop: 16 }}>Choose the account and upload its statement</h3>
+        <div style={styles.label}>
           Account
-          <select value={accountId} onChange={(e) => setAccountId(e.target.value)} style={styles.input}>
-            <option value="">Select account…</option>
-            {accounts.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.account_name}
-              </option>
-            ))}
-          </select>
-        </label>
+          <AccountSelect label="Account" accounts={accounts} value={accountId} onChange={setAccountId} style={{ marginTop: 4 }} />
+        </div>
+
+        <div role="group" aria-label="Reconciliation type" style={{ display: 'flex', gap: 8, margin: '10px 0' }}>
+          {[
+            ['quick', 'Quick', 'Review what is missing from your books'],
+            ['full', 'Full', 'Check the statement and your books both ways'],
+          ].map(([value, label, about]) => (
+            <button key={value} type="button" aria-pressed={mode === value} style={{ ...typeButton(mode === value), padding: '10px 12px', textAlign: 'left' }}
+              onClick={() => setMode(value)}>
+              {label}
+              <span style={{ ...styles.hint, display: 'block', fontWeight: 400 }}>{about}</span>
+            </button>
+          ))}
+        </div>
 
         {resumable && (
           <div style={styles.notice}>
             <strong>Unfinished reconciliation</strong> for this account ({resumable.file_name || 'statement'},{' '}
             {resumable.counts.pending} line(s) waiting).
             <div style={{ marginTop: 8 }}>
-              <button type="button" style={styles.primary} onClick={() => setSession(resumable)}>
+              <button type="button" style={styles.primary} onClick={() => { setSession(resumable); setShowFull(mode === 'full'); }}>
                 Resume
               </button>
               <button type="button" style={styles.discard} disabled={busy} onClick={handleDiscard}>
@@ -385,6 +398,27 @@ export const ReconciliationWizard = ({
     );
   }
 
+  // Entries changed in the full report: refresh the session's balance and the page behind it.
+  const refreshSession = async () => {
+    const res = await getReconciliation(session.id);
+    if (res.ok) setSession(res.data);
+    if (onRefresh) onRefresh();
+  };
+
+  if (showFull) {
+    return (
+      <div style={styles.wrap}>
+        <FullReconciliation
+          sessionId={session.id}
+          accounts={accounts}
+          onBack={() => setShowFull(false)}
+          onReview={(id) => { setViewId(id); setShowFull(false); }}
+          onChanged={refreshSession}
+        />
+      </div>
+    );
+  }
+
   const b = session.balance;
   const diff = b.difference;
 
@@ -392,27 +426,36 @@ export const ReconciliationWizard = ({
     <div style={styles.wrap}>
       {/* Summary and balance bar */}
       <div style={styles.stickyBar}>
-        <div style={styles.barRow}>
-          <span>
-            <strong>{session.account.name}</strong>
-            <span style={styles.muted}> · {session.file_name}</span>
+        <div style={{ ...styles.barRow, flexWrap: 'nowrap' }}>
+          <span style={{ minWidth: 0 }}>
+            <strong style={{ display: 'block', fontSize: '1.05rem' }}>{session.account.name}</strong>
+            <span style={{ ...styles.muted, display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {session.file_name}
+            </span>
           </span>
-          <span style={styles.muted}>
-            {session.counts.matched} in system · {session.counts.approved} added · {session.counts.skipped} skipped ·{' '}
-            {session.counts.pending} to review
-          </span>
+          <button type="button" style={{ ...styles.small, flexShrink: 0 }} disabled={busy} onClick={() => setShowFull(true)}>
+            Full reconciliation
+          </button>
         </div>
-        <div style={styles.barRow}>
-          <span>Statement closing: <strong>{b.statement_closing == null ? '—' : signedMoney(b.statement_closing)}</strong></span>
-          <span>System: <strong>{signedMoney(b.system_balance)}</strong></span>
-          <span
-            style={{
-              ...styles.badge,
-              background: b.matches ? '#065F46' : diff == null ? '#374151' : '#991B1B',
-            }}
-          >
-            {b.matches ? 'Balances match' : diff == null ? 'No closing balance' : `Difference ${diff > 0 ? '+' : '−'}${money(diff)}`}
-          </span>
+        <div style={styles.tiles}>
+          <div>
+            <div style={styles.muted}>Statement</div>
+            <strong>{b.statement_closing == null ? '—' : signedMoney(b.statement_closing)}</strong>
+          </div>
+          <div>
+            <div style={styles.muted}>Your books</div>
+            <strong>{signedMoney(b.system_balance)}</strong>
+          </div>
+          <div>
+            <div style={styles.muted}>Difference</div>
+            <strong style={{ color: b.matches ? '#6EE7B7' : diff == null ? '#fff' : '#FCA5A5' }}>
+              {b.matches ? '✓ Balances match' : diff == null ? '—' : `${diff > 0 ? '+' : '−'}${money(diff)}`}
+            </strong>
+          </div>
+        </div>
+        <div style={styles.muted}>
+          {session.counts.pending} to review · {session.counts.matched} in your books · {session.counts.approved} added ·{' '}
+          {session.counts.skipped} skipped
         </div>
       </div>
 
@@ -588,21 +631,16 @@ export const ReconciliationWizard = ({
               </div>
             </div>
             {edit.transaction_type === 'Transfer' ? (
-              <label style={styles.label}>
+              <div style={styles.label}>
                 {edit.direction === 'in' ? 'Received from account' : 'Sent to account'}
-                <select
+                <AccountSelect
+                  label={edit.direction === 'in' ? 'Received from account' : 'Sent to account'}
+                  accounts={otherAccounts}
                   value={edit.counter_account_id || ''}
-                  onChange={(e) => setEdit({ ...edit, counter_account_id: e.target.value })}
-                  style={flagged(styles.input, flags.counter_account || !edit.counter_account_id)}
-                >
-                  <option value="">Select account…</option>
-                  {otherAccounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.account_name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  onChange={(id) => setEdit({ ...edit, counter_account_id: id })}
+                  style={flagged({ marginTop: 4 }, flags.counter_account || !edit.counter_account_id)}
+                />
+              </div>
             ) : (
               <label style={styles.label}>
                 Category
@@ -622,21 +660,17 @@ export const ReconciliationWizard = ({
               </label>
             )}
             {edit.transaction_type !== 'Transfer' && LOANS.includes(edit.category) && (
-              <label style={styles.label}>
+              <div style={styles.label}>
                 {edit.category === 'Loan Received' ? 'Received from (lender)' : 'Paid to (lender, optional)'}
-                <select
+                <AccountSelect
+                  label="Lender"
+                  accounts={otherAccounts}
                   value={edit.counter_account_id || ''}
-                  onChange={(e) => setEdit({ ...edit, counter_account_id: e.target.value })}
-                  style={flagged(styles.input, edit.category === 'Loan Received' && !edit.counter_account_id)}
-                >
-                  <option value="">{edit.category === 'Loan Received' ? 'Select lender…' : 'None'}</option>
-                  {otherAccounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.account_name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  onChange={(id) => setEdit({ ...edit, counter_account_id: id })}
+                  placeholder={edit.category === 'Loan Received' ? 'Select lender…' : 'None'}
+                  style={flagged({ marginTop: 4 }, edit.category === 'Loan Received' && !edit.counter_account_id)}
+                />
+              </div>
             )}
             {edit.transaction_type === 'Income' && (
               <label style={styles.label}>
@@ -715,9 +749,9 @@ export const ReconciliationWizard = ({
                 in {session.account.name}, labelled “Reconciliation Adjustment”. It hides the cause of the difference
                 instead of fixing it. Try reviewing the skipped lines or checking the statement first.
               </p>
-              <label style={{ display: 'block', margin: '8px 0' }}>
-                <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> I understand
-                this changes the account balance by {money(diff)}.
+              <label style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '8px 0' }}>
+                <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
+                <span>I understand this changes the account balance by {money(diff)}.</span>
               </label>
               <input
                 value={confirmText}
@@ -794,7 +828,7 @@ const styles = {
   },
   drop: {
     margin: '12px 0', padding: '28px 12px', textAlign: 'center', borderRadius: 12, cursor: 'pointer',
-    border: '2px dashed rgba(255,255,255,0.5)', background: 'rgba(255,255,255,0.06)',
+    border: '2px dashed rgba(255,255,255,0.3)', background: 'rgba(255,255,255,0.06)',
   },
   primary: {
     padding: '10px 18px', borderRadius: 8, border: 'none', background: '#3B82F6', color: '#fff',
@@ -807,20 +841,23 @@ const styles = {
     marginLeft: 8, padding: '10px 16px', borderRadius: 8, border: '1px solid #F87171', background: 'transparent',
     color: '#FCA5A5', fontWeight: 700, cursor: 'pointer',
   },
-  notice: { margin: '10px 0', padding: 10, borderRadius: 8, background: 'rgba(251,191,36,0.2)', border: '1px solid #FBBF24' },
+  notice: { margin: '10px 0', padding: '10px 12px', borderRadius: 8, background: 'rgba(251,191,36,0.14)', border: '1px solid rgba(251,191,36,0.5)' },
   success: { margin: '10px 0', padding: 10, borderRadius: 8, background: '#065F46', border: '1px solid #6EE7B7' },
   stickyBar: {
-    position: 'sticky', top: 0, zIndex: 3, padding: 10, borderRadius: 10, marginBottom: 8,
-    background: '#312E81', border: '1px solid rgba(255,255,255,0.3)',
+    position: 'sticky', top: 0, zIndex: 3, padding: '14px 20px', margin: '0 -20px 12px',
+    background: '#312E81', borderBottom: '1px solid rgba(255,255,255,0.15)',
+  },
+  tiles: {
+    display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, margin: '10px 0 8px',
+    fontVariantNumeric: 'tabular-nums',
   },
   barRow: { display: 'flex', flexWrap: 'wrap', gap: 12, justifyContent: 'space-between', alignItems: 'center', margin: '2px 0' },
-  badge: { padding: '4px 10px', borderRadius: 999, fontWeight: 700, fontSize: '0.85rem' },
-  card: { padding: 16, borderRadius: 14, background: 'rgba(255,255,255,0.12)', border: '1px solid rgba(255,255,255,0.3)' },
+  card: { padding: 16, borderRadius: 12, background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.15)' },
   cardTop: { display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' },
   tag: { padding: '2px 8px', borderRadius: 999, background: '#92400E', fontSize: '0.75rem', fontWeight: 700 },
   date: { marginTop: 8, color: 'rgba(255,255,255,0.8)' },
   desc: { fontSize: '1.1rem', fontWeight: 600, margin: '2px 0 6px', wordBreak: 'break-word' },
-  amount: { fontSize: '2rem', fontWeight: 800, fontVariantNumeric: 'tabular-nums', margin: '4px 0 12px' },
+  amount: { fontSize: '1.75rem', fontWeight: 800, fontVariantNumeric: 'tabular-nums', margin: '4px 0 12px' },
   formGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 },
   actions: { display: 'flex', gap: 10, marginTop: 14, flexWrap: 'wrap' },
   approve: {
@@ -828,11 +865,11 @@ const styles = {
     fontWeight: 800, fontSize: '1rem', cursor: 'pointer',
   },
   skip: {
-    flex: 1, padding: '12px 16px', borderRadius: 10, border: '2px solid rgba(255,255,255,0.6)',
+    flex: 1, padding: '12px 16px', borderRadius: 10, border: '1px solid rgba(255,255,255,0.4)',
     background: 'transparent', color: '#fff', fontWeight: 700, fontSize: '1rem', cursor: 'pointer',
   },
   kbd: { marginLeft: 6, padding: '0 6px', borderRadius: 4, background: 'rgba(0,0,0,0.3)', fontSize: '0.75rem' },
-  danger: { margin: '14px 0', padding: 14, borderRadius: 10, background: '#7F1D1D', border: '3px solid #F87171' },
+  danger: { margin: '14px 0', padding: 14, borderRadius: 10, background: '#7F1D1D', border: '1px solid #F87171' },
   dangerTitle: { fontSize: '1.15rem', fontWeight: 800, color: '#FECACA' },
   dangerBtn: {
     marginTop: 10, padding: '10px 16px', borderRadius: 8, border: 'none', background: '#DC2626', color: '#fff',

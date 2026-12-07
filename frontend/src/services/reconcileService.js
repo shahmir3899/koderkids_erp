@@ -87,11 +87,16 @@ export const getBooksBalanceAt = (id, date) =>
   call(() => client.get(`/api/ai/reconcile/${id}/balance-at/`, { params: { date }, headers: authHeaders() }),
     'Could not read the balance in your books');
 
+// Two-way comparison of the whole statement and the books.
+export const getFullReport = (id) =>
+  call(() => client.get(`/api/ai/reconcile/${id}/full/`, { headers: authHeaders() }), 'Could not run the full reconciliation');
+
 export const discardReconciliation = (id) =>
   call(() => client.delete(`/api/ai/reconcile/${id}/`, { headers: authHeaders() }), 'Could not discard');
 
 const reconcileService = {
   discardReconciliation,
+  getFullReport,
   skipEarlierRows,
   getBooksBalanceAt,
   getStatementColumns,

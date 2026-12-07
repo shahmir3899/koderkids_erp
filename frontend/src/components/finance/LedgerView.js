@@ -1,6 +1,7 @@
 // Combined ledger: every transaction in date order with Withdrawal / Deposit / running Balance.
 import React, { useEffect, useState, useCallback } from 'react';
 import axios from 'axios';
+import { accountLabel } from '../common/ui/AccountSelect';
 import { API_URL, getAuthHeaders } from '../../api';
 import { LedgerEntryForm, ENDPOINT } from './LedgerEntryForm';
 
@@ -92,7 +93,7 @@ export function LedgerView({ accounts = [], onChange }) {
         <select style={s.input} value={account} onChange={(e) => setAccount(e.target.value)}>
           <option style={{ color: '#000' }} value="all">All Cash + Bank accounts (combined)</option>
           {accounts.filter((a) => a.id).map((a) => (
-            <option style={{ color: '#000' }} key={a.id} value={a.id}>{a.account_name} ({a.account_type})</option>
+            <option style={{ color: '#000' }} key={a.id} value={a.id}>{accountLabel(a)}</option>
           ))}
         </select>
         <label style={s.muted}>From</label>

@@ -509,13 +509,9 @@ def system_balance_as_of(account: Account, as_of) -> Decimal:
     balance = account.current_balance
     if not as_of:
         return balance
+    from .full_reconciliation import entry_effect
     later = Transaction.objects.filter(Q(from_account=account) | Q(to_account=account), date__gt=as_of)
-    for t in later:
-        if t.to_account_id == account.id:
-            balance -= t.amount
-        if t.from_account_id == account.id:
-            balance += t.amount
-    return balance
+    return balance - sum((entry_effect(t, account.id) for t in later), ZERO)
 
 
 def _rows(lines) -> List[Dict[str, Any]]:

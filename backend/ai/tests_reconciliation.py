@@ -532,3 +532,57 @@ class RoundTwoTests(TestCase):
         res = self.client.get(f'/api/ai/reconcile/{data["id"]}/balance-at/', {'date': '2025-03-02'})
         self.assertEqual(res.status_code, 200, res.data)
         self.assertEqual(res.data['books_balance'], 13000.0)   # 10000 + 5000 - 2000
+
+
+class FullReconciliationTests(TestCase):
+    setUp = ReconciliationFlowTests.setUp
+    _start = ReconciliationFlowTests._start
+    _line = ReconciliationFlowTests._line
+    _act = ReconciliationFlowTests._act
+
+    def _report(self, session_id):
+        res = self.client.get(f'/api/ai/reconcile/{session_id}/full/')
+        self.assertEqual(res.status_code, 200)
+        gap = res.data['gap']
+        self.assertAlmostEqual(gap['difference'], sum(v for k, v in gap.items() if k != 'difference'))
+        detail = self.client.get(f'/api/ai/reconcile/{session_id}/').data
+        self.assertEqual(detail['balance']['difference'], gap['difference'])
+        return res.data
+
+    def test_both_directions_and_the_gap_add_up(self):
+        twice = Transaction.objects.create(date=date(2025, 3, 3), transaction_type='Income', amount=D('1000'),
+                                           category='Fee', to_account=self.bank, notes='Fee Sara')
+        Transaction.objects.create(date=date(2025, 1, 5), transaction_type='Expense', amount=D('40'),
+                                   category='Misc', from_account=self.bank, notes='Before the file')
+        Transaction.objects.create(date=date(2025, 5, 5), transaction_type='Expense', amount=D('77'),
+                                   category='Misc', from_account=self.bank, notes='After the file')
+        session_id = self._start().data['id']
+        report = self._report(session_id)
+        self.assertEqual((report['matched'], len(report['missing']), report['before_count']), (3, 3, 1))
+        self.assertEqual([(e['amount'], e['likely_duplicate']) for e in report['extra']], [(1000.0, True)])
+        gap = report['gap']
+        self.assertEqual(gap['missing'], -2800.0)        # -3000 -500 +700
+        self.assertEqual(gap['extra'], -1000.0)
+        self.assertEqual(gap['before'], 10040.0)         # opens at 10000; the books' earlier entries make -40
+        self.assertEqual(gap['stored_balance'], -10000.0)  # the account's starting balance has no entry
+        self.assertEqual(gap['unexplained'], 0.0)
+        # Deleting the duplicate closes that part of the gap.
+        self.client.delete(f'/api/income/{twice.id}/')
+        self.assertEqual(self._report(session_id)['extra'], [])
+
+    def test_approved_row_stays_paired_and_a_later_edit_shows(self):
+        data = self._start().data
+        line = self._line(data, 'Rent')
+        res = self._act(data['id'], line['id'], 'approve', {'category': 'Rent'})
+        txn = Transaction.objects.get(pk=self._line(res.data, 'Rent')['transaction_id'])
+        self.assertEqual(self._report(data['id'])['differing'], [])
+        txn.amount = D('3100')
+        txn.save()
+        report = self._report(data['id'])
+        self.assertEqual([(d['statement'], d['entry']['effect']) for d in report['differing']], [(-3000.0, -3100.0)])
+        self.assertEqual(report['gap']['differing'], 100.0)
+
+    def test_report_is_admin_only(self):
+        data = self._start().data
+        self.client.force_authenticate(self.teacher)
+        self.assertEqual(self.client.get(f'/api/ai/reconcile/{data["id"]}/full/').status_code, 403)

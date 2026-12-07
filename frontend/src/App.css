@@ -537,3 +537,56 @@ input:focus, select:focus {
   color: rgba(180, 180, 200, 0.8) !important;
 }
 
+/* Dropdown lists: options inherit the white text of dark fields but open on a white list. */
+select option,
+select optgroup {
+  color: #1f2937;
+  background-color: #ffffff;
+}
+
+/* Transactions filter bar: one field height, readable hints. */
+.kk-filters input,
+.kk-filters select {
+  max-width: none;
+  margin: 0;
+  min-height: 42px;
+}
+.kk-filters input::placeholder,
+.kk-panel input::placeholder {
+  color: rgba(255, 255, 255, 0.75);
+  opacity: 1;
+}
+
+/* Side drawer and ledger dialog: fields fill their column instead of the site-wide max-width. */
+.kk-panel {
+  color-scheme: dark;
+}
+.kk-panel input,
+.kk-panel select {
+  max-width: none;
+  margin-bottom: 0;
+}
+.kk-panel input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex-shrink: 0;
+}
+.kk-panel button:focus-visible {
+  outline: 2px solid #a5b4fc;
+  outline-offset: 2px;
+}
+.kk-panel button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed !important;
+}
+.kk-drawer {
+  animation: kkDrawerIn 0.2s ease-out;
+}
+@keyframes kkDrawerIn {
+  from { transform: translateX(32px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kk-drawer { animation: none; }
+}

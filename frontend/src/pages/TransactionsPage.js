@@ -11,6 +11,7 @@
 // 5. ✅ React Query for caching and state management
 
 import React, { useState, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { toast } from "react-toastify";
 
 // React Query Hooks
@@ -47,6 +48,7 @@ import { CollapsibleSection } from "../components/common/cards/CollapsibleSectio
 import { DataTable } from "../components/common/tables/DataTable";
 import { ErrorDisplay } from "../components/common/ui/ErrorDisplay";
 import { Button } from "../components/common/ui/Button";
+import { AccountName } from "../components/common/ui/AccountSelect";
 import { PageHeader } from "../components/common/PageHeader";
 import { SegmentedControl } from "../components/common/ui/SegmentedControl";
 
@@ -572,14 +574,25 @@ function TransactionsPage() {
   // RENDER HELPERS
   // ============================================
 
-  const getAccountName = (trx) => {
-    if (trx.transaction_type === "Income") {
-      return trx.to_account_name || "N/A";
-    } else if (trx.transaction_type === "Expense") {
-      return trx.from_account_name || "N/A";
-    } else {
-      return `${trx.from_account_name || "N/A"} → ${trx.to_account_name || "N/A"}`;
-    }
+  // Account column: icon, name and type (no balance: it is today's, not the row's).
+  const renderAccounts = (trx) => {
+    const names = trx.transaction_type === "Income" ? [trx.to_account_name]
+      : trx.transaction_type === "Expense" ? [trx.from_account_name]
+      : [trx.from_account_name, trx.to_account_name];
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 110 }}>
+        {names.map((name, i) => {
+          const account = accounts.find((a) => a.account_name === name);
+          if (!account) return <span key={i}>{i > 0 && '→ '}{name || "N/A"}</span>;
+          return (
+            <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {i > 0 && <span aria-label="to">→</span>}
+              <AccountName account={{ ...account, current_balance: null }} dark />
+            </div>
+          );
+        })}
+      </div>
+    );
   };
 
   // Check if filters have been changed
@@ -608,12 +621,12 @@ function TransactionsPage() {
       />
 
       {/* AI Reconciliation Agent - opens in a side drawer */}
-      {showAgent && (
+      {showAgent && createPortal(
         <>
           <div onClick={() => setShowAgent(false)} style={styles.drawerBackdrop} />
-          <aside style={styles.drawer} aria-label="Reconciliation Agent">
+          <aside className="kk-panel kk-drawer" style={styles.drawer} aria-label="Reconciliation Agent">
             <div style={styles.drawerHeader}>
-              <h2 style={styles.drawerTitle}>🤖 Reconciliation Agent</h2>
+              <h2 style={styles.drawerTitle}>Reconciliation</h2>
               <button
                 type="button"
                 onClick={() => setShowAgent(false)}
@@ -623,15 +636,16 @@ function TransactionsPage() {
                 ✕
               </button>
             </div>
-            <div style={styles.drawerTabs}>
+            <div style={styles.drawerTabs} role="group" aria-label="Reconciliation view">
               {[
-                { id: 'guided', label: 'Guided reconciliation' },
+                { id: 'guided', label: 'Guided' },
                 { id: 'chat', label: 'Chat' },
               ].map((tab) => (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setAgentTab(tab.id)}
+                  aria-pressed={agentTab === tab.id}
                   style={agentTab === tab.id ? styles.drawerTabActive : styles.drawerTab}
                 >
                   {tab.label}
@@ -662,7 +676,8 @@ function TransactionsPage() {
               )}
             </div>
           </aside>
-        </>
+        </>,
+        document.body // above the mobile menu button
       )}
 
       {/* Transaction Type Selector & Add Button */}
@@ -755,9 +770,8 @@ function TransactionsPage() {
               render: (value, row) => {
                 const type = (row.transaction_type || '').toLowerCase();
                 const sign = type === 'income' ? '+ ' : type === 'expense' ? '− ' : '';
-                const color = type === 'income' ? '#047857' : type === 'expense' ? '#B91C1C' : COLORS.text.primary;
                 return (
-                  <span style={{ ...styles.amountText, color, fontVariantNumeric: 'tabular-nums' }}>
+                  <span style={{ ...styles.amountText, fontVariantNumeric: 'tabular-nums' }}>
                     {sign}PKR {parseFloat(value).toLocaleString()}
                   </span>
                 );
@@ -771,7 +785,7 @@ function TransactionsPage() {
             {
               key: 'account',
               label: 'Account',
-              render: (_, row) => getAccountName(row),
+              render: (_, row) => renderAccounts(row),
             },
             {
               key: 'school_name',
@@ -798,14 +812,14 @@ function TransactionsPage() {
                     variant="info"
                     size="small"
                   >
-                    👁️ View
+                    View
                   </Button>
                   <Button
                     onClick={() => handleEdit(row)}
                     variant="warning"
                     size="small"
                   >
-                    ✏️ Edit
+                    Edit
                   </Button>
                   <Button
                     onClick={() => handleDelete(row.id, row.transaction_type)}
@@ -813,7 +827,7 @@ function TransactionsPage() {
                     size="small"
                     disabled={loading.delete}
                   >
-                    🗑️ Delete
+                    Delete
                   </Button>
                 </div>
               ),
@@ -923,17 +937,17 @@ const styles = {
     position: 'fixed',
     inset: 0,
     background: 'rgba(0, 0, 0, 0.5)',
-    zIndex: 1000,
+    zIndex: 9992,
   },
   drawer: {
     position: 'fixed',
     top: 0,
     right: 0,
     bottom: 0,
-    width: 'min(640px, 100vw)',
+    width: 'min(720px, 100vw)',
     background: '#1E1B4B',
     boxShadow: '-8px 0 32px rgba(0, 0, 0, 0.4)',
-    zIndex: 1001,
+    zIndex: 9993,
     display: 'flex',
     flexDirection: 'column',
   },
@@ -941,49 +955,52 @@ const styles = {
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
-    padding: SPACING.lg,
-    borderBottom: '1px solid rgba(255, 255, 255, 0.2)',
+    padding: '14px 20px 8px',
   },
   drawerTitle: {
     margin: 0,
-    fontSize: FONT_SIZES.xl,
+    fontSize: FONT_SIZES.lg,
+    fontWeight: FONT_WEIGHTS.bold,
     color: COLORS.text.white,
   },
   drawerClose: {
-    background: 'transparent',
+    width: 36,
+    height: 36,
+    borderRadius: BORDER_RADIUS.md,
+    background: 'rgba(255, 255, 255, 0.08)',
     border: 'none',
     color: COLORS.text.white,
-    fontSize: FONT_SIZES.xl,
+    fontSize: FONT_SIZES.base,
     cursor: 'pointer',
-    padding: SPACING.sm,
   },
   drawerTabs: {
     display: 'flex',
-    gap: SPACING.sm,
-    padding: `${SPACING.sm} ${SPACING.lg}`,
-    borderBottom: '1px solid rgba(255, 255, 255, 0.2)',
+    gap: SPACING.xl,
+    padding: '0 20px',
+    borderBottom: '1px solid rgba(255, 255, 255, 0.15)',
   },
   drawerTab: {
-    padding: `${SPACING.sm} ${SPACING.md}`,
-    borderRadius: BORDER_RADIUS.md,
-    border: '1px solid rgba(255, 255, 255, 0.3)',
+    padding: '8px 2px 10px',
+    border: 'none',
+    borderBottom: '2px solid transparent',
     background: 'transparent',
-    color: COLORS.text.white,
+    color: 'rgba(255, 255, 255, 0.7)',
     cursor: 'pointer',
   },
   drawerTabActive: {
-    padding: `${SPACING.sm} ${SPACING.md}`,
-    borderRadius: BORDER_RADIUS.md,
-    border: '1px solid #fff',
-    background: 'rgba(255, 255, 255, 0.25)',
+    padding: '8px 2px 10px',
+    border: 'none',
+    borderBottom: '2px solid #A5B4FC',
+    background: 'transparent',
     color: COLORS.text.white,
-    fontWeight: FONT_WEIGHTS.bold,
+    fontWeight: FONT_WEIGHTS.semibold,
     cursor: 'pointer',
   },
+  // No top padding: the sticky summary must sit flush, or rows show above it while scrolling.
   drawerBody: {
     flex: 1,
     overflowY: 'auto',
-    padding: SPACING.md,
+    padding: '0 20px 24px',
   },
   addButton: {
     display: 'flex',
@@ -1023,13 +1040,15 @@ const styles = {
       borderRadius: BORDER_RADIUS.lg,
       fontSize: FONT_SIZES.sm,
       fontWeight: FONT_WEIGHTS.semibold,
-      backgroundColor: `${color}20`,
-      color: color,
+      backgroundColor: 'rgba(17, 24, 39, 0.55)',
+      border: `1px solid ${color}`,
+      color: '#FFFFFF',
+      whiteSpace: 'nowrap',
     };
   },
   amountText: {
     fontWeight: FONT_WEIGHTS.semibold,
-    color: COLORS.text.primary,
+    color: COLORS.text.white,
   },
   notesCell: {
     maxWidth: '200px',

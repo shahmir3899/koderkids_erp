@@ -4,6 +4,7 @@
 // Location: src/components/transactions/TransactionForm.js
 
 import React, { useState } from 'react';
+import { accountLabel } from '../common/ui/AccountSelect';
 import { Button } from '../common/ui/Button';
 
 // Design Constants
@@ -139,7 +140,7 @@ export const TransactionForm = ({
                   hoveredButton === `income-${acc.id}`
                 )}
               >
-                {acc.account_name} (PKR {(acc.current_balance ?? 0).toLocaleString()})
+                {accountLabel(acc)}
               </button>
             ))}
           </div>
@@ -164,7 +165,7 @@ export const TransactionForm = ({
                   hoveredButton === `expense-${acc.id}`
                 )}
               >
-                {acc.account_name} (PKR {(acc.current_balance ?? 0).toLocaleString()})
+                {accountLabel(acc)}
               </button>
             ))}
           </div>
@@ -190,7 +191,7 @@ export const TransactionForm = ({
                     hoveredButton === `transfer-from-${acc.id}`
                   )}
                 >
-                  {acc.account_name}
+                  {accountLabel(acc)}
                 </button>
               ))}
             </div>
@@ -212,7 +213,7 @@ export const TransactionForm = ({
                     hoveredButton === `transfer-to-${acc.id}`
                   )}
                 >
-                  {acc.account_name}
+                  {accountLabel(acc)}
                 </button>
               ))}
             </div>
@@ -248,7 +249,7 @@ export const TransactionForm = ({
                     hoveredButton === `loan-${acc.id}`
                   )}
                 >
-                  {acc.account_name}
+                  {accountLabel(acc)}
                 </button>
               ))}
           </div>

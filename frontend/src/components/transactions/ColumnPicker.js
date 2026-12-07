@@ -1,6 +1,7 @@
 // Lets the user say which spreadsheet columns hold what, so the statement is read exactly
 // instead of guessed. Two layouts: Debit / Credit / Balance, or one +/- Amount and Balance.
 import React, { useMemo, useState } from 'react';
+import { accountLabel } from '../common/ui/AccountSelect';
 
 const LAYOUTS = [
   { value: 'debit_credit', label: '3 columns: Debit, Credit and Balance' },
@@ -255,7 +256,7 @@ export function ColumnPicker({ preview, busy, onStart, onGuess, onCancel, accoun
                   <select aria-label={`"${v}" other account`} style={s.input} value={typeValues[v]?.counter_account_id || ''}
                     onChange={(e) => setRule(v, { counter_account_id: e.target.value })}>
                     <option style={opt} value="">Other account…</option>
-                    {accounts.map((a) => <option style={opt} key={a.id} value={a.id}>{a.account_name}</option>)}
+                    {accounts.map((a) => <option style={opt} key={a.id} value={a.id}>{accountLabel(a)}</option>)}
                   </select>
                 )}
               </div>

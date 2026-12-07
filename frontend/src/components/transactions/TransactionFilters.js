@@ -12,6 +12,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { Button } from '../common/ui/Button';
+import { AccountSelect, accountLabel } from '../common/ui/AccountSelect';
 import { useDebounce } from '../../hooks/useDebounce';
 
 // Design Constants
@@ -63,7 +64,7 @@ export const TransactionFilters = ({
   // ============================================
   if (compact) {
     return (
-      <div style={compactStyles.container}>
+      <div className="kk-filters" style={compactStyles.container}>
         {/* Quick Filters Row */}
         <div style={compactStyles.quickFilters}>
           {/* Search Input */}
@@ -97,32 +98,16 @@ export const TransactionFilters = ({
           </div>
 
           {/* Account Dropdown */}
-          <select
-            value={filters.account}
-            onChange={(e) => onFilterChange('account', e.target.value)}
-            style={compactStyles.accountSelect}
-            title="Filter by account"
-          >
-            <option value="">All Accounts</option>
-            {accountsByType.bank.length > 0 && (
-              <optgroup label="Bank Accounts">
-                {accountsByType.bank.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.account_name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {accountsByType.person.length > 0 && (
-              <optgroup label="Person Accounts">
-                {accountsByType.person.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.account_name}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+          <div style={{ flex: '1 1 220px', minWidth: 180, maxWidth: 300 }}>
+            <AccountSelect
+              label="Filter by account"
+              accounts={accounts}
+              value={filters.account}
+              onChange={(id) => onFilterChange('account', id)}
+              placeholder="All accounts"
+              style={{ minHeight: 42 }}
+            />
+          </div>
 
           {/* Action Buttons */}
           <Button
@@ -203,6 +188,7 @@ export const TransactionFilters = ({
               >
                 <option value="">All Types</option>
                 <option value="Bank">Bank ({accountsByType.bank.length})</option>
+                <option value="Cash">Cash ({accounts.filter((a) => a.account_type === 'Cash').length})</option>
                 <option value="Person">Person ({accountsByType.person.length})</option>
               </select>
             </div>
@@ -305,7 +291,7 @@ export const TransactionFilters = ({
                 <optgroup label="Bank Accounts">
                   {accountsByType.bank.map((acc) => (
                     <option key={acc.id} value={acc.id}>
-                      {acc.account_name} (PKR {acc.current_balance?.toLocaleString() || 0})
+                      {accountLabel(acc)}
                     </option>
                   ))}
                 </optgroup>
@@ -316,7 +302,7 @@ export const TransactionFilters = ({
                 <optgroup label="Person Accounts">
                   {accountsByType.person.map((acc) => (
                     <option key={acc.id} value={acc.id}>
-                      {acc.account_name} (PKR {acc.current_balance?.toLocaleString() || 0})
+                      {accountLabel(acc)}
                     </option>
                   ))}
                 </optgroup>
@@ -327,7 +313,7 @@ export const TransactionFilters = ({
                 <optgroup label="Other Accounts">
                   {accountsByType.other.map((acc) => (
                     <option key={acc.id} value={acc.id}>
-                      {acc.account_name} (PKR {acc.current_balance?.toLocaleString() || 0})
+                      {accountLabel(acc)}
                     </option>
                   ))}
                 </optgroup>
@@ -635,8 +621,8 @@ const compactStyles = {
     alignItems: 'center',
   },
   searchWrapper: {
-    flex: '1 1 200px',
-    minWidth: '150px',
+    flex: '1 1 150px',
+    minWidth: '140px',
   },
   searchInput: {
     width: '100%',
@@ -662,22 +648,12 @@ const compactStyles = {
     color: COLORS.text.white,
     fontSize: FONT_SIZES.sm,
     outline: 'none',
-    width: '130px',
+    width: '132px',
+    colorScheme: 'dark',
   },
   dateSeparator: {
     color: COLORS.text.whiteSubtle,
     fontSize: FONT_SIZES.sm,
-  },
-  accountSelect: {
-    padding: `${SPACING.xs} ${SPACING.md}`,
-    background: 'rgba(255, 255, 255, 0.1)',
-    border: '1px solid rgba(255, 255, 255, 0.2)',
-    borderRadius: BORDER_RADIUS.md,
-    color: COLORS.text.white,
-    fontSize: FONT_SIZES.sm,
-    outline: 'none',
-    cursor: 'pointer',
-    minWidth: '140px',
   },
   advancedFilters: {
     marginTop: SPACING.md,
