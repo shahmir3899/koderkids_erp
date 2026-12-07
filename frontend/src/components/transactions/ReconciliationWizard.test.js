@@ -9,6 +9,9 @@ jest.mock('axios', () => ({ get: jest.fn(), delete: jest.fn() }));
 jest.mock('../../api', () => ({ API_URL: 'http://api', getAuthHeaders: () => ({}) }));
 jest.mock('../../services/reconcileService', () => ({
   getFullReport: jest.fn(),
+  mergeDuplicate: jest.fn(),
+  mergeSplit: jest.fn(),
+  decideEntries: jest.fn(),
   getReconciliation: jest.fn(),
   getStatementColumns: jest.fn(),
   skipEarlierRows: jest.fn(),
@@ -264,8 +267,17 @@ test('full reconciliation lists extra entries, explains the gap and deletes only
   fireEvent.keyDown(window, { key: 'a' });
   expect(service.reconcileLineAction).not.toHaveBeenCalled();
 
+  service.decideEntries.mockImplementation(async () => {
+    const { data } = await service.getFullReport();
+    return { ok: true, data: { ...data, extra: data.extra.map((e) => (e.id === 42 ? { ...e, kept: true, reason: 'Paid in cash' } : e)) } };
+  });
   fireEvent.click(screen.getByLabelText('Keep entry 42'));
-  expect(screen.getByText('In your books, not on the statement (1)')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Reason to keep'), { target: { value: 'Paid in cash' } });
+  fireEvent.click(screen.getByText('Save'));
+  expect(await screen.findByText('In your books, not on the statement (1)')).toBeInTheDocument();
+  expect(service.decideEntries).toHaveBeenCalledWith(7, { kind: 'keep', ids: [42], reason: 'Paid in cash' });
+  fireEvent.click(screen.getByText('Show'));
+  expect(screen.getByText('Kept: Paid in cash')).toBeInTheDocument();
   const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
   fireEvent.click(screen.getByLabelText('Delete entry 41'));
   expect(axios.delete).not.toHaveBeenCalled();
@@ -276,4 +288,79 @@ test('full reconciliation lists extra entries, explains the gap and deletes only
 
   fireEvent.click(screen.getByText('Review'));
   expect(await screen.findByText(/Entry 1 of 1/)).toBeInTheDocument();
+});
+
+test('duplicates: keeps the fuller entry by default and merges only after confirming', async () => {
+  const pending = line({ bucket: 'new', withdrawal: 900, suggestion: { type: 'Expense', category: 'Rent', review: [] } });
+  await start([pending]);
+  service.getReconciliation.mockResolvedValue({ ok: true, data: session([pending]) });
+  const base = { type: 'Income', category: 'Loan Received', amount: 500, effect: 500, to_account: 'Bank Islami', categories: ['Loan Received'] };
+  const mine = { ...base, id: 41, date: '2026-03-20', notes: 'Loan', from_account: 'Lender', changes: [{ account: 'Bank Islami', amount: 500 }, { account: 'Lender', amount: -500 }] };
+  const copy = { ...base, id: 42, date: '2026-03-10', notes: 'money', on_statement: true, changes: [{ account: 'Bank Islami', amount: 500 }] };
+  const report = {
+    matched: 1, rows: 1, period: { from: '2026-03-01', to: '2026-03-31' }, before_count: 0, differing: [], missing: [],
+    extra: [{ ...mine, likely_duplicate: false }], books_balance: 1000, statement_closing: 500, gap: null,
+    duplicates: [{ entries: [mine, copy], keep_id: 41, date: '2026-03-10', notes: 'Loan / money', days: 10, likely: true, reasons: ['Same amount'] }],
+  };
+  service.getFullReport.mockResolvedValue({ ok: true, data: report });
+  service.mergeDuplicate.mockResolvedValue({ ok: true, data: { ...report, extra: [], duplicates: [] } });
+  fireEvent.click(screen.getByText('Full reconciliation'));
+  expect(await screen.findByText('Entered twice? (1)')).toBeInTheDocument();
+  expect(screen.getByText('In your books, not on the statement (0)')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByText('Compare'));
+  expect(screen.getByLabelText('Keep entry 41')).toBeChecked();
+  const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  fireEvent.click(screen.getByText('Merge'));
+  expect(service.mergeDuplicate).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Merge'));
+  await waitFor(() => expect(screen.queryByText('Entered twice? (1)')).not.toBeInTheDocument());
+  expect(confirm.mock.calls[1][0]).toContain('Bank Islami: −PKR 500.00');
+  expect(confirm.mock.calls[1][0]).not.toContain('Lender:');
+  expect(service.mergeDuplicate).toHaveBeenCalledWith(7, {
+    keep_id: 41, remove_id: 42, date: '2026-03-10', notes: 'Loan / money', category: 'Loan Received' });
+  confirm.mockRestore();
+});
+
+test('a row that may already be in the books asks before it is added', async () => {
+  await start([line({ bucket: 'new', withdrawal: 900, suggestion: { type: 'Expense', category: 'Rent',
+    possible_match: { transaction_id: 5, amount: 900, date: '2026-04-01', notes: '', reason: 'date' },
+    review: [{ field: 'match', reason: 'Maybe entered.' }] } })]);
+  const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  fireEvent.click(screen.getByText(/Approve/));
+  expect(service.reconcileLineAction).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText(/Approve/));
+  await waitFor(() => expect(service.reconcileLineAction).toHaveBeenCalled());
+  expect(service.reconcileLineAction.mock.calls[0][3]).toMatchObject({ confirm_not_duplicate: true });
+  confirm.mockRestore();
+});
+
+test('split payments: starts on the suggested side and merges only after confirming', async () => {
+  const pending = line({ bucket: 'new', withdrawal: 900, suggestion: { type: 'Expense', category: 'Rent', review: [] } });
+  await start([pending]);
+  service.getReconciliation.mockResolvedValue({ ok: true, data: session([pending]) });
+  const mine = { id: 51, date: '2026-03-20', type: 'Expense', category: 'Setup', notes: 'Tablets', amount: 700, effect: -700 };
+  const row = { date: '2026-03-18', description: 'part', in_books: true, category: 'Setup', categories: ['Setup'], notes: 'part / Tablets' };
+  const report = {
+    matched: 2, rows: 2, period: { from: '2026-03-01', to: '2026-03-31' }, before_count: 0, differing: [], missing: [],
+    extra: [mine], books_balance: 0, statement_closing: 700, gap: null, duplicates: [],
+    splits: [{ key: '51-61-62', keep: 'entries', entries: [mine], entry_ids: [51, 61, 62], reasons: ['Adds up exactly'],
+      rows: [{ ...row, line_id: 8, amount: -400 }, { ...row, line_id: 9, amount: -300 }] }],
+  };
+  service.getFullReport.mockResolvedValue({ ok: true, data: report });
+  service.mergeSplit.mockResolvedValue({ ok: true, data: { ...report, extra: [], splits: [] } });
+  fireEvent.click(screen.getByText('Full reconciliation'));
+  expect(await screen.findByText('Split payments? (1)')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('Compare'));
+  expect(screen.getByLabelText('Keep my entries')).toBeChecked();
+  fireEvent.click(screen.getByLabelText('Keep the statement rows'));
+  const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  fireEvent.click(screen.getByText('Merge'));
+  expect(service.mergeSplit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Merge'));
+  await waitFor(() => expect(screen.queryByText('Split payments? (1)')).not.toBeInTheDocument());
+  expect(confirm.mock.calls[1][0]).toContain('Delete 1 entry');
+  expect(service.mergeSplit).toHaveBeenCalledWith(7, { keep: 'rows', entry_ids: [51], rows: [
+    { line_id: 8, category: 'Setup', notes: 'part / Tablets' }, { line_id: 9, category: 'Setup', notes: 'part / Tablets' }] });
+  confirm.mockRestore();
 });

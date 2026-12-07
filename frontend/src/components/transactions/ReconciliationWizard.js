@@ -227,7 +227,11 @@ export const ReconciliationWizard = ({
     if (edit.transaction_type === 'Income' && !edit.school) {
       return setError('Choose the school this money came from, or "No school".');
     }
+    const near = current.suggestion?.possible_match;
+    if (near && !window.confirm(`Your books already have PKR ${Number(near.amount).toLocaleString()} on ${near.date}`
+      + `${near.notes ? ` (${near.notes})` : ''}. Add this as a separate payment anyway?`)) return;
     act(current, 'approve', {
+      ...(near ? { confirm_not_duplicate: true } : {}),
       direction: edit.direction,
       amount: String(amount),
       transaction_type: edit.transaction_type,
@@ -542,6 +546,11 @@ export const ReconciliationWizard = ({
                   </li>
                 ))}
               </ul>
+              {current.suggestion?.possible_match?.reason === 'date' && (
+                <button type="button" style={styles.samePayment} disabled={busy} onClick={() => act(current, 'link')}>
+                  Same payment, don't add it again
+                </button>
+              )}
             </div>
           )}
 
@@ -840,6 +849,10 @@ const styles = {
   discard: {
     marginLeft: 8, padding: '10px 16px', borderRadius: 8, border: '1px solid #F87171', background: 'transparent',
     color: '#FCA5A5', fontWeight: 700, cursor: 'pointer',
+  },
+  samePayment: {
+    marginTop: 8, padding: '7px 14px', borderRadius: 8, border: 'none', background: '#047857', color: '#fff',
+    fontWeight: 600, cursor: 'pointer',
   },
   notice: { margin: '10px 0', padding: '10px 12px', borderRadius: 8, background: 'rgba(251,191,36,0.14)', border: '1px solid rgba(251,191,36,0.5)' },
   success: { margin: '10px 0', padding: 10, borderRadius: 8, background: '#065F46', border: '1px solid #6EE7B7' },

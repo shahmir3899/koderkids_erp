@@ -75,7 +75,21 @@ def start_session(user, account: Account, parsed: Dict[str, Any], file_name: str
     # Categories and schools are suggested from a year of this account's entries, not just the period.
     history = system_entries_for_account(account, date_from - timedelta(days=HISTORY_DAYS), date_to)
     accounts = [{'id': a.id, 'name': a.account_name} for a in Account.objects.all()]
-    result = analyse(rows, system, accounts, account.id, history=history)
+    # Rows the user already matched with a group of entries (see splits).
+    from .full_reconciliation import entry_effect
+    from .models import ReconciliationMemory
+    from .splits import find_groups
+    settled = frozenset()
+    groups = list(ReconciliationMemory.objects.filter(account=account, kind='group'))
+    if groups:
+        ids = [i for g in groups for i in g.data.get('entries') or []]
+        settled, grouped = find_groups(
+            groups, {t.id: entry_effect(t, account.id) for t in Transaction.objects.filter(pk__in=ids)},
+            [(i, r['date'], r['deposit'] - r['withdrawal']) for i, r in enumerate(rows)])
+        system = [e for e in system if e['id'] not in grouped]
+    result = analyse(rows, system, accounts, account.id, history=history, settled=settled,
+                     nearby=[e for e in system_entries_for_account(account, date_from, date_to, pad_days=62)
+                             if not groups or e['id'] not in grouped])
 
     mismatches = sum(1 for r in rows if r['balance_ok'] is False)
     session = ReconciliationSession.objects.create(
@@ -150,11 +164,16 @@ def review_flags(row: Dict[str, Any], bucket: str, suggestion: Dict[str, Any]) -
                     f'in the ledger and skip this row, instead of adding it again.')
         else:
             text = (f'Your books have {money} recorded on {near["date"]} ("{near["notes"]}"). If it is this '
-                    f'payment with a different date, skip this row instead of adding it again.')
+                    f'payment with a different date, do not add it again.')
         flags.append({'field': 'match', 'reason': text})
     if suggestion.get('duplicate_of'):
         flags.append({'field': 'duplicate', 'reason': f'Row {suggestion["duplicate_of"]} of this file has the same '
                       'date, amount and description. The file may list it twice; skip it if so.'})
+    like = suggestion.get('counter_from_history')
+    if like:
+        what = f'"{like["notes"]}"' if like.get('notes') else f'an entry on {like.get("date")}'
+        flags.append({'field': 'counter_account', 'reason': (
+            f'Suggested "{suggestion.get("counter_account_name")}" because it looks like {what}. Check it.')})
     if suggestion.get('type') == 'Transfer' and not suggestion.get('counter_account_id'):
         named = suggestion.get('file_account_name')
         flags.append({'field': 'counter_account', 'reason': (
@@ -245,6 +264,10 @@ def approve_line(session: ReconciliationSession, line_id: int, edits: Optional[D
 
     edits = edits or {}
     suggestion = line.suggestion or {}
+    near = suggestion.get('possible_match')
+    if near and edits.get('confirm_not_duplicate') is not True \
+            and Transaction.objects.filter(pk=near.get('transaction_id')).exists():
+        raise ReconciliationError('This payment may already be in your books. Check it, then confirm it is a new one.')
     flagged = {f.get('field') for f in suggestion.get('review') or []}
 
     direction = edits.get('direction')
@@ -438,6 +461,27 @@ def skip_line(session: ReconciliationSession, line_id: int) -> ReconciliationLin
         raise ReconciliationError('This line cannot be skipped.')
     line.status = 'skipped'
     line.save(update_fields=['status'])
+    return line
+
+
+@db_transaction.atomic
+def link_line(session: ReconciliationSession, line_id: int) -> ReconciliationLine:
+    """The user says this row is the entry suggested as its possible match. Nothing changes in the books."""
+    _require_open(session)
+    line = _line_for_update(session, line_id)
+    near = (line.suggestion or {}).get('possible_match') or {}
+    if line.status not in ('pending', 'skipped') or near.get('reason') != 'date':
+        raise ReconciliationError('This line has no entry to match it with.')
+    txn = Transaction.objects.filter(pk=near.get('transaction_id')).first()
+    direction = _line_direction(line)
+    amount = line.deposit if direction == 'in' else line.withdrawal
+    side = txn and (txn.to_account_id if direction == 'in' else txn.from_account_id)
+    if not txn or side != session.account_id or txn.amount != amount:
+        raise ReconciliationError('That entry was changed or deleted since the statement was read.')
+    if session.lines.filter(transaction=txn).exists():
+        raise ReconciliationError('That entry is already matched with another row.')
+    line.transaction, line.status, line.bucket = txn, 'matched', 'matched'
+    line.save(update_fields=['transaction', 'status', 'bucket'])
     return line
 
 

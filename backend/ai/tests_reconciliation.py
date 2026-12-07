@@ -586,3 +586,295 @@ class FullReconciliationTests(TestCase):
         data = self._start().data
         self.client.force_authenticate(self.teacher)
         self.assertEqual(self.client.get(f'/api/ai/reconcile/{data["id"]}/full/').status_code, 403)
+
+
+class DuplicateTests(TestCase):
+    """An entry made by hand and again by the agent, days apart, as one payment."""
+    setUp = ReconciliationFlowTests.setUp
+    _start = ReconciliationFlowTests._start
+    _line = ReconciliationFlowTests._line
+    _act = ReconciliationFlowTests._act
+
+    FILE = (
+        "Date,Description,Amount Received,Amount Deducted,Net Balance\n"
+        "01/03/2025,Fee Ali,5000.00,,15000.00\n"
+        "02/03/2025,Electricity,,2000.00,13000.00\n"
+        "03/03/2025,Fee Sara,1000.00,,14000.00\n"
+        "10/03/2025,loan money,500000.00,,514000.00\n"
+    )
+
+    def _loan_twice(self):
+        self.lender = Account.objects.create(account_name='Lender', account_type='Person', current_balance=D('0'))
+        data = self._start(self.FILE).data
+        self.copy = Transaction.objects.create(date=date(2025, 3, 10), transaction_type='Income', amount=D('500000'),
+                                               category='Loan Received', to_account=self.bank, notes='loan money')
+        ReconciliationLine.objects.filter(pk=self._line(data, 'loan money')['id']).update(
+            status='approved', transaction=self.copy)
+        self.real = Transaction.objects.create(
+            date=date(2025, 3, 20), transaction_type='Income', amount=D('500000'), category='Loan Received',
+            from_account=self.lender, to_account=self.bank, notes='From the lender')
+        return data['id']
+
+    def _report(self, pk):
+        return self.client.get(f'/api/ai/reconcile/{pk}/full/').data
+
+    def _merge(self, pk, keep, remove, **body):
+        return self.client.post(f'/api/ai/reconcile/{pk}/merge/',
+                                {'confirm': True, 'keep_id': keep, 'remove_id': remove, **body}, format='json')
+
+    def test_found_and_merged_into_the_fuller_entry(self):
+        pk = self._loan_twice()
+        # Make the late entry part of the statement's period.
+        from .models import ReconciliationSession
+        ReconciliationSession.objects.filter(pk=pk).update(period_to=date(2025, 3, 31))
+        pair, = self._report(pk)['duplicates']
+        self.assertTrue(pair['likely'])
+        self.assertEqual(pair['keep_id'], self.real.id)     # it names the lender
+        self.assertEqual(pair['date'], '2025-03-10')
+        self.assertEqual(pair['notes'], 'From the lender / loan money')
+        self.bank.refresh_from_db()
+        before = self.bank.current_balance
+
+        self.assertEqual(self._merge(pk, self.real.id, self.copy.id, confirm=False).status_code, 400)
+        res = self._merge(pk, self.real.id, self.copy.id, notes='Loan from the lender')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual((res.data['duplicates'], res.data['extra'], res.data['differing']), ([], [], []))
+        self.assertFalse(Transaction.objects.filter(pk=self.copy.id).exists())
+        self.real.refresh_from_db()
+        self.assertEqual((self.real.date, self.real.notes), (date(2025, 3, 10), 'Loan from the lender'))
+        self.bank.refresh_from_db()
+        self.lender.refresh_from_db()
+        self.assertEqual(self.bank.current_balance, before - 500000)
+        self.assertEqual(self.lender.current_balance, D('-500000'))
+        self.assertEqual(ReconciliationLine.objects.get(description='loan money').transaction_id, self.real.id)
+        # What was deleted can be looked up.
+        from .models import AIAuditLog
+        self.assertEqual(AIAuditLog.objects.get(action_name='merge_duplicate').action_params['removed']['id'], self.copy.id)
+        # Sending it again cannot delete the entry that is left.
+        self.assertEqual(self._merge(pk, self.real.id, self.copy.id).status_code, 400)
+        self.assertEqual(self._merge(pk, self.copy.id, self.real.id).status_code, 400)
+        self.assertTrue(Transaction.objects.filter(pk=self.real.id).exists())
+
+    def test_keeping_the_agents_copy_also_works(self):
+        pk = self._loan_twice()
+        self.assertEqual(self._merge(pk, self.copy.id, self.real.id).status_code, 200)
+        self.lender.refresh_from_db()
+        self.assertEqual(self.lender.current_balance, D('0'))
+        self.assertEqual(self._report(pk)['extra'], [])
+
+    def test_only_suggested_pairs_can_be_merged(self):
+        pk = self._loan_twice()
+        other = Transaction.objects.filter(notes='Fee Ali').get()
+        self.assertEqual(self._merge(pk, self.real.id, other.id).status_code, 400)
+        self.assertEqual(self._merge(pk, self.real.id, self.real.id).status_code, 400)
+        self.assertEqual(self._merge(pk, self.real.id, self.copy.id, date='2025-04-20').status_code, 400)
+        self.assertEqual(self._merge(pk, self.real.id, self.copy.id, category='Fee').status_code, 400)
+        self.client.force_authenticate(self.teacher)
+        self.assertEqual(self._merge(pk, self.real.id, self.copy.id).status_code, 403)
+        self.assertEqual(Transaction.objects.filter(pk__in=[self.real.id, self.copy.id]).count(), 2)
+
+    def test_months_apart_and_two_statement_rows_are_not_duplicates(self):
+        pk = self._loan_twice()
+        Transaction.objects.filter(pk=self.real.id).update(date=date(2025, 5, 1))
+        self.assertEqual(self._report(pk)['duplicates'], [])
+        Transaction.objects.filter(pk=self.real.id).update(date=date(2025, 4, 30))
+        self.assertEqual(len(self._report(pk)['duplicates']), 1)
+        # One file listed both: two payments.
+        ReconciliationLine.objects.filter(description='Fee Sara').update(transaction=self.real)
+        self.assertEqual(self._report(pk)['duplicates'], [])
+
+    def test_equal_salaries_both_on_the_statement(self):
+        for month in (3, 4):
+            Transaction.objects.create(date=date(2025, month, 28), transaction_type='Expense', amount=D('28000'),
+                                       category='Salaries', from_account=self.bank, notes='Teacher salary')
+        pk = self._start("Date,Description,Amount Received,Amount Deducted,Net Balance\n"
+                         "28/03/2025,salary,,28000.00,-28000.00\n"
+                         "28/04/2025,salary,,28000.00,-56000.00\n").data['id']
+        self.assertEqual(self._report(pk)['duplicates'], [])
+
+    def test_a_row_already_in_the_books_is_not_added_unless_confirmed(self):
+        self._entry = Transaction.objects.create(
+            date=date(2025, 4, 20), transaction_type='Income', amount=D('500000'), category='Fee',
+            to_account=self.bank, notes='Entered late')
+        data = self._start(self.FILE).data
+        line = self._line(data, 'loan money')
+        self.assertEqual(line['suggestion']['possible_match']['transaction_id'], self._entry.id)
+        body = {'category': 'Fee', 'school_id': None}
+        res = self._act(data['id'], line['id'], 'approve', body)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('already be in your books', res.data['error'])
+        count = Transaction.objects.count()
+        res = self._act(data['id'], line['id'], 'link')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(Transaction.objects.count(), count)
+        self.assertEqual(self._line(res.data, 'loan money')['transaction_id'], self._entry.id)
+        self.assertEqual(self._report(data['id'])['missing'], [])
+
+        second = self._start(self.FILE).data
+        line = self._line(second, 'loan money')
+        res = self._act(second['id'], line['id'], 'approve', {**body, 'confirm_not_duplicate': True})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(Transaction.objects.count(), count + 1)
+
+
+class SplitAndKeepTests(TestCase):
+    setUp = ReconciliationFlowTests.setUp
+    _start = ReconciliationFlowTests._start
+    _line = ReconciliationFlowTests._line
+    _act = ReconciliationFlowTests._act
+    _report = FullReconciliationTests._report   # also checks that the gap adds up
+
+    FILE = (
+        "Date,Description,Amount Received,Amount Deducted,Net Balance\n"
+        "01/03/2025,Fee Ali,5000.00,,15000.00\n"
+        "02/03/2025,Electricity,,2000.00,13000.00\n"
+        "03/03/2025,Fee Sara,1000.00,,14000.00\n"
+        "10/03/2025,eleven tablets,,6110.00,7890.00\n"
+        "12/03/2025,tablet covers,,1325.00,6565.00\n"
+        "20/03/2025,closing row,100.00,,6665.00\n"
+    )
+
+    def _expense(self, amount, notes, day=11, **kw):
+        return Transaction.objects.create(date=date(2025, 3, day), transaction_type='Expense', amount=D(amount),
+                                          category=kw.pop('category', 'Setup'), from_account=self.bank, notes=notes, **kw)
+
+    def _split(self, pk, split, keep, **over):
+        return self.client.post(f'/api/ai/reconcile/{pk}/split/', {
+            'confirm': True, 'keep': keep, 'entry_ids': [e['id'] for e in split['entries']],
+            'rows': [{'line_id': r['line_id'], 'notes': r['notes'], 'category': r['category']} for r in split['rows']],
+            **over}, format='json')
+
+    def _decide(self, pk, kind, ids, **body):
+        return self.client.post(f'/api/ai/reconcile/{pk}/decide/', {'kind': kind, 'ids': ids, **body}, format='json')
+
+    def _entered_twice(self):
+        """The rows were entered by the agent, and the whole payment by hand."""
+        data = self._start(self.FILE).data
+        for desc, amount, day in (('eleven tablets', '6110', 10), ('tablet covers', '1325', 12)):
+            t = self._expense(amount, desc, day, category='Other')
+            ReconciliationLine.objects.filter(pk=self._line(data, desc)['id']).update(status='approved', transaction=t)
+        self.mine = self._expense('7435', 'Tablets with covers')
+        return data['id']
+
+    def test_keep_the_rows(self):
+        pk = self._entered_twice()
+        split, = self._report(pk)['splits']
+        self.assertEqual([r['amount'] for r in split['rows']], [-6110.0, -1325.0])
+        self.assertEqual(split['rows'][0]['notes'], 'eleven tablets / Tablets with covers')
+        self.bank.refresh_from_db()
+        before = self.bank.current_balance
+        self.assertEqual(self._split(pk, split, 'rows', confirm=False).status_code, 400)
+        self.assertEqual(self._split(pk, split, 'neither').status_code, 400)
+        split['rows'][0]['category'] = 'Setup'
+        self.assertEqual(self._split(pk, split, 'rows').status_code, 200)
+        self.assertFalse(Transaction.objects.filter(pk=self.mine.id).exists())
+        self.assertEqual(Transaction.objects.get(amount=6110).category, 'Setup')
+        self.bank.refresh_from_db()
+        self.assertEqual(self.bank.current_balance, before + 7435)
+        report = self._report(pk)
+        self.assertEqual((report['splits'], report['extra'], report['differing']), ([], [], []))
+        self.assertEqual(self._split(pk, split, 'rows').status_code, 400)   # a second click deletes nothing more
+
+    def test_keep_my_entries_is_remembered_for_the_next_upload(self):
+        from students.models import School
+        a, b = School.objects.create(name='A', location='x'), School.objects.create(name='B', location='x')
+        pk = self._entered_twice()
+        self.mine.delete()
+        mine = [self._expense('3720', 'Tablets and covers', school=a), self._expense('3715', 'Tablets and covers', school=b)]
+        split, = self._report(pk)['splits']
+        self.assertEqual(split['keep'], 'entries')     # the rows would lose the schools
+        self.assertEqual(self._split(pk, split, 'entries').status_code, 200)
+        self.assertFalse(Transaction.objects.filter(amount__in=[6110, 1325]).exists())
+        self.assertEqual(Transaction.objects.filter(pk__in=[t.id for t in mine]).count(), 2)
+        report = self._report(pk)
+        self.assertEqual((report['splits'], report['extra']), ([], []))
+        self.assertEqual([m['description'] for m in report['missing']], ['closing row'])
+
+        again = self._start(self.FILE).data
+        self.assertEqual(self._line(again, 'eleven tablets')['status'], 'matched')
+        self.assertEqual([m['description'] for m in self._report(again['id'])['missing']], ['closing row'])
+        # If an entry changes so the group no longer adds up, its rows are open again.
+        mine[0].amount = D('3000')
+        mine[0].save()
+        self.assertEqual(len(self._report(again['id'])['missing']), 3)
+
+    def test_rows_not_entered_yet_are_added(self):
+        mine = self._expense('7435', 'Tablets with covers')
+        pk = self._start(self.FILE).data['id']
+        split, = self._report(pk)['splits']
+        self.assertEqual([r['in_books'] for r in split['rows']], [False, False])
+        self.assertEqual(self._split(pk, split, 'rows').status_code, 200)
+        self.assertFalse(Transaction.objects.filter(pk=mine.id).exists())
+        self.assertEqual(sorted(Transaction.objects.filter(category='Setup').values_list('amount', 'date')),
+                         [(D('1325.00'), date(2025, 3, 12)), (D('6110.00'), date(2025, 3, 10))])
+        self.assertEqual([m['description'] for m in self._report(pk)['missing']], ['closing row'])
+
+    def test_separate_payments_is_remembered(self):
+        pk = self._entered_twice()
+        split, = self._report(pk)['splits']
+        self.assertEqual(self._decide(pk, 'not_duplicate', split['entry_ids']).status_code, 200)
+        self.assertEqual(self._report(pk)['splits'], [])
+        self.assertEqual(self._split(pk, split, 'rows').status_code, 400)
+        self.assertTrue(Transaction.objects.filter(pk=self.mine.id).exists())
+
+    def test_keep_is_saved_counted_apart_and_undone(self):
+        t = self._expense('250', 'Paid in cash')
+        pk = self._start(self.FILE).data['id']
+        difference = self._report(pk)['gap']['difference']
+        self.assertEqual(self._decide(pk, 'keep', [t.id], reason='Receipt lost').status_code, 200)
+        pk = self._start(self.FILE).data['id']          # a later upload still knows
+        report = self._report(pk)
+        self.assertEqual([(e['kept'], e['reason']) for e in report['extra']], [(True, 'Receipt lost')])
+        self.assertEqual((report['gap']['kept'], report['gap']['extra'], report['gap']['difference']), (250.0, 0.0, difference))
+        self._decide(pk, 'keep', [t.id], undo=True)
+        self.assertEqual(self._report(pk)['gap']['extra'], 250.0)
+
+    def test_decisions_are_checked(self):
+        pk = self._start(self.FILE).data['id']
+        elsewhere = Transaction.objects.create(date=date(2025, 3, 1), transaction_type='Income', amount=D('5'),
+                                               category='Fee', to_account=self.cash)
+        self.assertEqual(self._decide(pk, 'keep', [elsewhere.id]).status_code, 400)
+        self.assertEqual(self._decide(pk, 'group', [elsewhere.id]).status_code, 400)
+        self.assertEqual(self._decide(pk, 'keep', []).status_code, 400)
+        self.client.force_authenticate(self.teacher)
+        self.assertEqual(self._decide(pk, 'keep', [elsewhere.id]).status_code, 403)
+
+
+class TwoAccountSuggestionTests(TestCase):
+    """New transfers and loans are suggested from past ones."""
+    setUp = ReconciliationFlowTests.setUp
+    _start = ReconciliationFlowTests._start
+    _line = ReconciliationFlowTests._line
+
+    FILE = (
+        "Date,Description,Amount Received,Amount Deducted,Net Balance\n"
+        "01/03/2025,Fee Ali,5000.00,,15000.00\n"
+        "10/03/2025,weekly cash for office use,,700.00,14300.00\n"
+        "11/03/2025,loan from my friend,900.00,,15200.00\n"
+        "12/03/2025,,,1234.00,13966.00\n"
+    )
+
+    def test_from_wording_and_amount(self):
+        from finance.models import CategoryEntry
+        CategoryEntry.objects.create(name='Loan Received', category_type='income')
+        friend = Account.objects.create(account_name='Friend', account_type='Person')
+        Transaction.objects.create(date=date(2025, 1, 5), transaction_type='Transfer', amount=D('300'), category='Transfer',
+                                   from_account=self.bank, to_account=self.cash, notes='weekly cash for office')
+        Transaction.objects.create(date=date(2025, 1, 6), transaction_type='Income', amount=D('100'), notes='loan from my friend',
+                                   category='Loan Received', from_account=friend, to_account=self.bank)
+        Transaction.objects.create(date=date(2025, 1, 7), transaction_type='Transfer', amount=D('1234'), category='Transfer',
+                                   from_account=self.bank, to_account=self.cash, notes='')
+        data = self._start(self.FILE).data
+        got = [l['suggestion'] for l in data['lines'][1:]]
+        self.assertEqual([(s['type'], s['counter_account_id']) for s in got],
+                         [('Transfer', self.cash.id), ('Income', friend.id), ('Transfer', self.cash.id)])
+        self.assertEqual(got[1]['category'], 'Loan Received')
+        for s in got:
+            self.assertIn('counter_account', [f['field'] for f in s['review']])   # the user confirms
+
+    def test_the_files_own_type_wins(self):
+        from .statement_matcher import apply_two_account
+        like = {'type': 'Transfer', 'category': 'Transfer', 'counter_account_id': 2, 'counter_account_name': 'B', 'date': None}
+        suggestion = {'type': 'Expense', 'counter_account_id': None}
+        apply_two_account(suggestion, like, {'type': 'Expense'})
+        self.assertEqual(suggestion, {'type': 'Expense', 'counter_account_id': None})

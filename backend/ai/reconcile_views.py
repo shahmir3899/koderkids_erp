@@ -159,7 +159,7 @@ class ReconcileDetailView(_AdminView):
 
 
 class ReconcileLineActionView(_AdminView):
-    """POST /api/ai/reconcile/<id>/lines/<line_id>/<action>/  action = approve | skip | reopen"""
+    """POST /api/ai/reconcile/<id>/lines/<line_id>/<action>/  action = approve | skip | reopen | link"""
     parser_classes = [JSONParser]
 
     def post(self, request, pk, line_id, action):
@@ -174,6 +174,8 @@ class ReconcileLineActionView(_AdminView):
                     return Response({**rec.serialize_session(self._session(pk)), 'bulk_approved': bulk})
             elif action == 'skip':
                 rec.skip_line(session, line_id)
+            elif action == 'link':
+                rec.link_line(session, line_id)
             elif action == 'reopen':
                 rec.reopen_line(session, line_id)
             else:
@@ -215,6 +217,86 @@ class ReconcileFullReportView(_AdminView):
     def get(self, request, pk):
         from .full_reconciliation import full_report
         return Response(full_report(self._session(pk)))
+
+
+class ReconcileMergeView(_AdminView):
+    """POST /api/ai/reconcile/<id>/merge/ {confirm: true, keep_id, remove_id, date?, category?, notes?}"""
+    parser_classes = [JSONParser]
+
+    def post(self, request, pk):
+        from .duplicates import merge_duplicate
+        from .full_reconciliation import full_report
+        session = self._session(pk)
+        if request.data.get('confirm') is not True:
+            return Response({'error': 'The merge must be explicitly confirmed.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            keep_id, remove_id = int(request.data['keep_id']), int(request.data['remove_id'])
+        except (KeyError, TypeError, ValueError):
+            return Response({'error': 'Choose which entry to keep.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        def go():
+            merge_duplicate(session, request.user, keep_id, remove_id, request.data)
+            return Response(full_report(self._session(pk)))
+        return self._run(go)
+
+
+class ReconcileSplitView(_AdminView):
+    """POST /api/ai/reconcile/<id>/split/ {confirm: true, keep: rows | entries, entry_ids: [..], rows: [{line_id, category, notes}]}"""
+    parser_classes = [JSONParser]
+
+    def post(self, request, pk):
+        from .full_reconciliation import full_report
+        from .splits import merge_split
+        session = self._session(pk)
+        if request.data.get('confirm') is not True:
+            return Response({'error': 'The merge must be explicitly confirmed.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            entry_ids = [int(i) for i in request.data['entry_ids']]
+            rows = [{**r, 'line_id': int(r['line_id'])} for r in request.data['rows']]
+        except (KeyError, TypeError, ValueError):
+            return Response({'error': 'Choose the entries to merge.'}, status=status.HTTP_400_BAD_REQUEST)
+        keep = request.data.get('keep')
+        if keep not in ('rows', 'entries'):
+            return Response({'error': 'Choose which entries to keep.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        def go():
+            merge_split(session, request.user, entry_ids, rows, keep)
+            return Response(full_report(self._session(pk)))
+        return self._run(go)
+
+
+class ReconcileDecideView(_AdminView):
+    """
+    POST /api/ai/reconcile/<id>/decide/ {kind: keep | not_duplicate, ids: [..], reason?, undo?}
+    Remembers (or forgets) a decision about entries; the books are not changed.
+    """
+    parser_classes = [JSONParser]
+
+    def post(self, request, pk):
+        from django.db.models import Q
+        from finance.models import Transaction
+        from .duplicates import memory_key
+        from .full_reconciliation import full_report
+        from .models import ReconciliationMemory
+        session = self._session(pk)
+        kind = request.data.get('kind')
+        try:
+            ids = sorted({int(i) for i in request.data.get('ids') or []})
+        except (TypeError, ValueError):
+            ids = []
+        if kind not in ('keep', 'not_duplicate') or not ids or len(ids) > 10 or (kind == 'keep' and len(ids) != 1):
+            return Response({'error': 'Choose the entries this is about.'}, status=status.HTTP_400_BAD_REQUEST)
+        account = session.account
+        if Transaction.objects.filter(Q(from_account=account) | Q(to_account=account), pk__in=ids).count() != len(ids):
+            return Response({'error': 'That entry is not in this account.'}, status=status.HTTP_400_BAD_REQUEST)
+        where = {'account': account, 'kind': kind, 'key': memory_key(ids)}
+        if request.data.get('undo') is True:
+            ReconciliationMemory.objects.filter(**where).delete()
+        else:
+            reason = str(request.data.get('reason') or '').strip()[:300]
+            ReconciliationMemory.objects.update_or_create(
+                **where, defaults={'data': {'reason': reason}, 'user': request.user})
+        return Response(full_report(session))
 
 
 class ReconcileAdjustView(_AdminView):

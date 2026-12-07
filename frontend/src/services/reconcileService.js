@@ -91,12 +91,29 @@ export const getBooksBalanceAt = (id, date) =>
 export const getFullReport = (id) =>
   call(() => client.get(`/api/ai/reconcile/${id}/full/`, { headers: authHeaders() }), 'Could not run the full reconciliation');
 
+// Merge two entries that are the same payment; returns the refreshed full report.
+export const mergeDuplicate = (id, body) =>
+  call(() => client.post(`/api/ai/reconcile/${id}/merge/`, { confirm: true, ...body }, { headers: authHeaders() }),
+    'Could not merge these entries');
+
+// Merge entries with the statement rows they add up to; returns the refreshed full report.
+export const mergeSplit = (id, body) =>
+  call(() => client.post(`/api/ai/reconcile/${id}/split/`, { confirm: true, ...body }, { headers: authHeaders() }),
+    'Could not merge these entries');
+
+// Remember (or undo) "keep this entry" / "these are separate payments"; returns the refreshed full report.
+export const decideEntries = (id, body) =>
+  call(() => client.post(`/api/ai/reconcile/${id}/decide/`, body, { headers: authHeaders() }), 'Could not save your choice');
+
 export const discardReconciliation = (id) =>
   call(() => client.delete(`/api/ai/reconcile/${id}/`, { headers: authHeaders() }), 'Could not discard');
 
 const reconcileService = {
   discardReconciliation,
   getFullReport,
+  mergeDuplicate,
+  mergeSplit,
+  decideEntries,
   skipEarlierRows,
   getBooksBalanceAt,
   getStatementColumns,

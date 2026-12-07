@@ -3,7 +3,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
 import { API_URL, getAuthHeaders } from '../../api';
-import { getFullReport } from '../../services/reconcileService';
+import { decideEntries, getFullReport } from '../../services/reconcileService';
+import { DuplicateMerge } from './DuplicateMerge';
+import { SplitMerge } from './SplitMerge';
 import { LedgerEntryForm, ENDPOINT } from '../finance/LedgerEntryForm';
 
 const pkr = (n, plus = false) =>
@@ -13,6 +15,7 @@ const pkr = (n, plus = false) =>
 const GAP_LABELS = [
   ['missing', 'Statement rows not in your books'],
   ['extra', 'Entries in your books but not on the statement'],
+  ['kept', 'Entries you chose to keep'],
   ['differing', 'Matched entries that change the balance by a different amount'],
   ['before', "Balance before the statement starts (statement's opening vs your earlier entries)"],
   ['stored_balance', "Account's saved balance vs the sum of its entries (a starting balance shows here too)"],
@@ -31,6 +34,11 @@ const s = {
   }),
   muted: { color: 'rgba(255,255,255,0.75)', fontSize: '0.85rem' },
   tag: { marginLeft: 6, padding: '1px 6px', borderRadius: 6, background: '#B45309', fontSize: '0.75rem', fontWeight: 700 },
+  keepForm: { display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 },
+  input: {
+    flex: '1 1 160px', minWidth: 0, margin: 0, padding: '6px 10px', borderRadius: 8, color: '#fff',
+    border: '1px solid rgba(255,255,255,0.3)', background: 'rgba(255,255,255,0.1)',
+  },
   error: { margin: '8px 0', color: '#FCA5A5' },
 };
 
@@ -46,7 +54,8 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
   const [error, setError] = useState('');
   const [editing, setEditing] = useState(null);
   const [busyId, setBusyId] = useState(null);
-  const [kept, setKept] = useState([]); // entries the user looked at and chose to keep
+  const [showKept, setShowKept] = useState(false);
+  const [keeping, setKeeping] = useState(null); // {id, reason}: entry being kept
 
   const load = useCallback(async () => {
     const res = await getFullReport(sessionId);
@@ -58,6 +67,19 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
   const changed = () => {
     setEditing(null);
     load();
+    if (onChanged) onChanged();
+  };
+
+  // Remembered for this account: entries to keep, and entries that are separate payments.
+  const decide = async (body) => {
+    setError('');
+    const res = await decideEntries(sessionId, body);
+    if (!res.ok) return setError(res.error);
+    setKeeping(null);
+    setReport(res.data);
+  };
+  const merged = (data) => {
+    setReport(data);
     if (onChanged) onChanged();
   };
 
@@ -86,14 +108,30 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
           {e.type === 'Transfer' ? `Transfer ${e.from_account || '?'} → ${e.to_account || '?'}` : `${e.type} · ${e.category}`}
         </div>
         <strong>{note || pkr(e.effect, true)}</strong>
+        {e.kept && <div style={s.muted}>Kept{e.reason ? `: ${e.reason}` : ''}</div>}
+        {keeping?.id === e.id && (
+          <form style={s.keepForm} onSubmit={(ev) => {
+            ev.preventDefault();
+            decide({ kind: 'keep', ids: [e.id], reason: keeping.reason });
+          }}>
+            <input aria-label="Reason to keep" placeholder="Why keep it? (optional)" style={s.input} value={keeping.reason}
+              maxLength={300} autoFocus onChange={(ev) => setKeeping({ id: e.id, reason: ev.target.value })} />
+            <button type="submit" style={s.btn('#6EE7B7')}>Save</button>
+            <button type="button" style={s.btn()} onClick={() => setKeeping(null)}>Cancel</button>
+          </form>
+        )}
       </span>
       <span style={{ whiteSpace: 'nowrap' }}>
         <button type="button" style={s.btn()} aria-label={`Edit entry ${e.id}`} onClick={() => setEditing(e)}>Edit</button>
         <button type="button" style={s.btn('#FCA5A5')} aria-label={`Delete entry ${e.id}`} disabled={busyId === e.id}
           onClick={() => remove(e)}>Delete</button>
-        {!note && (
+        {!note && !e.kept && (
           <button type="button" style={s.btn('#6EE7B7')} aria-label={`Keep entry ${e.id}`}
-            onClick={() => setKept([...kept, e.id])}>Keep</button>
+            onClick={() => setKeeping({ id: e.id, reason: '' })}>Keep</button>
+        )}
+        {!note && e.kept && (
+          <button type="button" style={s.btn()} aria-label={`Stop keeping entry ${e.id}`}
+            onClick={() => decide({ kind: 'keep', ids: [e.id], undo: true })}>Undo</button>
         )}
       </span>
     </div>
@@ -104,8 +142,13 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
   if (!report) return <div style={{ paddingTop: 16 }}>{back}{problem || <p>Checking your books against the statement…</p>}</div>;
 
   const gap = report.gap;
+  const pairKey = (d) => d.entries.map((e) => e.id).join('-');
+  const duplicates = report.duplicates || [];
+  const splits = report.splits || [];
+  const kept = report.extra.filter((e) => e.kept);
+  const inPair = new Set([...duplicates, ...splits].flatMap((d) => d.entries.map((e) => e.id)));
   // Likely duplicates first: they are the quickest to settle.
-  const extra = report.extra.filter((e) => !kept.includes(e.id))
+  const extra = report.extra.filter((e) => !e.kept && !inPair.has(e.id))
     .sort((a, b) => Number(b.likely_duplicate) - Number(a.likely_duplicate));
 
   return (
@@ -142,6 +185,38 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
         )}
       </div>
 
+      {duplicates.length > 0 && (
+        <div style={s.card}>
+          <strong>Entered twice? ({duplicates.length})</strong>
+          <div style={s.muted}>These look like one payment entered twice. Nothing changes until you merge.</div>
+          {duplicates.map((d) => (
+            <DuplicateMerge
+              key={pairKey(d)}
+              sessionId={sessionId}
+              pair={d}
+              onMerged={merged}
+              onNotDuplicate={() => decide({ kind: 'not_duplicate', ids: d.entries.map((e) => e.id) })}
+            />
+          ))}
+        </div>
+      )}
+
+      {splits.length > 0 && (
+        <div style={s.card}>
+          <strong>Split payments? ({splits.length})</strong>
+          <div style={s.muted}>Your entries add up exactly to these statement rows. Nothing changes until you merge.</div>
+          {splits.map((d) => (
+            <SplitMerge
+              key={d.key}
+              sessionId={sessionId}
+              split={d}
+              onMerged={merged}
+              onSeparate={() => decide({ kind: 'not_duplicate', ids: d.entry_ids })}
+            />
+          ))}
+        </div>
+      )}
+
       <div style={s.card}>
         <strong>On the statement, not in your books ({report.missing.length})</strong>
         {report.missing.map((l) => (
@@ -159,11 +234,18 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
 
       <div style={s.card}>
         <strong>In your books, not on the statement ({extra.length})</strong>
-        {kept.length > 0 && (
-          <button type="button" style={s.btn()} onClick={() => setKept([])}>Show {kept.length} kept</button>
-        )}
         {extra.map((e) => entryRow(e))}
       </div>
+
+      {kept.length > 0 && (
+        <div style={s.card}>
+          <strong>Kept by you ({kept.length})</strong>
+          <button type="button" style={s.btn()} aria-expanded={showKept} onClick={() => setShowKept(!showKept)}>
+            {showKept ? 'Hide' : 'Show'}
+          </button>
+          {showKept && kept.map((e) => entryRow(e))}
+        </div>
+      )}
 
       {report.differing.length > 0 && (
         <div style={s.card}>

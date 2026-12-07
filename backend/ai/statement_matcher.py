@@ -28,6 +28,7 @@ TOLERANCE = Decimal('0.01')
 DATE_WINDOW_DAYS = 2        # banks often post a day or two after the entry date
 ANCHOR_RUN = 3              # try to anchor on up to this many consecutive matches
 CATEGORY_MIN_SIMILARITY = 0.6
+LOANS = ('Loan Received', 'Loan Paid')
 
 
 def _direction(row: Dict[str, Any]) -> Optional[str]:
@@ -156,6 +157,47 @@ def similar_entry(description: str, direction: str, system: List[Dict[str, Any]]
     return None
 
 
+def two_account_past(row: Dict[str, Any], direction: str, history: List[Dict[str, Any]],
+                     past: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """
+    The past transfer or loan this row looks like, or None. ``past`` is the most similar
+    entry by wording; a row with no wording is compared by amount, if every past entry of
+    that amount was with the same other account.
+    """
+    def two(e):
+        return bool(e.get('counter_account_id')) and (e.get('type') == 'Transfer' or e.get('category') in LOANS)
+    if past:
+        return past if two(past) else None
+    if _words(row['description']):
+        return None
+    same = [e for e in history if e['direction'] == direction and abs(e['amount'] - _amount(row)) <= TOLERANCE]
+    if same and all(two(e) for e in same) and len({(e['counter_account_id'], e['type']) for e in same}) == 1:
+        return same[-1]
+    return None
+
+
+def apply_two_account(suggestion: Dict[str, Any], like: Dict[str, Any], rule) -> None:
+    """Suggest the same transfer / lender. The file's own type (``rule``) always wins; the user confirms."""
+    if suggestion.get('type_conflict'):
+        return
+    # An account named in the description wins, but history tells a loan from a transfer.
+    if suggestion.get('counter_account_id') not in (None, like['counter_account_id']):
+        return
+    stated = (rule or {}).get('type')
+    if like['type'] == 'Transfer':
+        if stated and stated != 'Transfer':
+            return
+        suggestion['type'] = 'Transfer'
+    elif stated and stated != like['type']:
+        return
+    else:
+        suggestion.update(type=like['type'], category=like['category'])
+    suggestion.update(
+        counter_account_id=like['counter_account_id'], counter_account_name=like['counter_account_name'],
+        counter_from_history={'id': like.get('id'), 'notes': (like.get('notes') or '')[:60],
+                              'date': like['date'].isoformat() if like.get('date') else None})
+
+
 def suggest_type(row: Dict[str, Any], accounts: List[Dict[str, Any]], this_account_id: int) -> Dict[str, Any]:
     """
     Income/Expense by default; Transfer when the description names another of
@@ -193,14 +235,17 @@ def suggest_type(row: Dict[str, Any], accounts: List[Dict[str, Any]], this_accou
 # Orchestration
 # ---------------------------------------------------------------------------
 
-LOOSE_WINDOW_DAYS = 45
+
+def neighbouring_months(a, b) -> bool:
+    """Same, previous or next calendar month."""
+    return abs((a.year * 12 + a.month) - (b.year * 12 + b.month)) <= 1
 
 
 def possible_match(row: Dict[str, Any], system: List[Dict[str, Any]], used: set) -> Optional[Dict[str, Any]]:
     """
     An entry in the books that is probably this row, entered differently: the same
     amount recorded as money the other way round (within the normal date window),
-    or the same direction on a date up to LOOSE_WINDOW_DAYS away. Marks it used.
+    or the same direction in the same, previous or next month. Marks it used.
     """
     direction = _direction(row)
     best = None
@@ -209,7 +254,8 @@ def possible_match(row: Dict[str, Any], system: List[Dict[str, Any]], used: set)
             continue
         days = _date_gap(row, entry['date'])
         flipped = entry['direction'] != direction
-        if (flipped and days <= DATE_WINDOW_DAYS) or (not flipped and days <= LOOSE_WINDOW_DAYS):
+        if (flipped and days <= DATE_WINDOW_DAYS) or (
+                not flipped and entry['date'] and row.get('date') and neighbouring_months(entry['date'], row['date'])):
             key = (flipped, days)   # prefer same direction, then closest date
             if best is None or key < best[0]:
                 best = (key, yi, entry, flipped)
@@ -230,7 +276,9 @@ def possible_match(row: Dict[str, Any], system: List[Dict[str, Any]], used: set)
 def analyse(statement: List[Dict[str, Any]], system: List[Dict[str, Any]],
             accounts: Optional[List[Dict[str, Any]]] = None,
             this_account_id: Optional[int] = None,
-            history: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+            history: Optional[List[Dict[str, Any]]] = None,
+            nearby: Optional[List[Dict[str, Any]]] = None,
+            settled=frozenset()) -> Dict[str, Any]:
     """
     Compare a chronological statement with the system's entries for one account.
 
@@ -240,10 +288,16 @@ def analyse(statement: List[Dict[str, Any]], system: List[Dict[str, Any]],
       new_entries                  unmatched rows AFTER the anchor, with suggestions
       earlier_unmatched            unmatched rows BEFORE the anchor (lower priority)
       unreadable                   rows with neither/both amounts (cannot be entered)
+    ``settled`` rows (indexes) are already in the books as a group of entries.
     """
     accounts = accounts or []
+    # Entries dated around the statement, only to warn that a row may already be in the books.
+    known = {e.get('id') for e in system}
+    around = system + [e for e in nearby or [] if e.get('id') not in known]
     history = system if history is None else history   # past entries to suggest categories from
-    matched = match_rows(statement, system)
+    free = [i for i in range(len(statement)) if i not in settled]
+    matched = {free[i]: yi for i, yi in match_rows([statement[i] for i in free], system).items()}
+    matched.update({si: -1 - si for si in settled})   # no single entry behind these
     anchor = find_anchor(statement, matched, len(system))
     used_system = set(matched.values())
 
@@ -272,7 +326,10 @@ def analyse(statement: List[Dict[str, Any]], system: List[Dict[str, Any]],
                    if row.get('date_inferred') else {}),
             },
         }
-        near = possible_match(row, system, used_system)
+        like = two_account_past(row, direction, history, past)
+        if like:
+            apply_two_account(entry['suggestion'], like, row.get('type_rule'))
+        near = possible_match(row, around, used_system)
         if near:
             entry['suggestion']['possible_match'] = near
         if anchor is None or si > anchor:

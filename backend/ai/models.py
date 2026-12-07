@@ -247,3 +247,29 @@ class ReconciliationLine(models.Model):
     class Meta:
         ordering = ['session', 'index']
         unique_together = [('session', 'index')]
+
+
+class ReconciliationMemory(models.Model):
+    """
+    A decision the user made while reconciling an account, remembered for next time.
+    ``key`` holds the entry ids it is about, smallest first, joined by "-".
+    """
+
+    KIND_CHOICES = [
+        ('keep', 'Entry kept although it is not on the statement'),
+        ('not_duplicate', 'Entries that are separate payments'),
+        ('group', 'Entries that together are several statement rows'),
+    ]
+
+    account = models.ForeignKey('finance.Account', on_delete=models.CASCADE, related_name='reconciliation_memory')
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES)
+    key = models.CharField(max_length=200)
+    data = models.JSONField(default=dict, blank=True)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = [('account', 'kind', 'key')]
+
+    def __str__(self):
+        return f"{self.kind} {self.key} (account {self.account_id})"
