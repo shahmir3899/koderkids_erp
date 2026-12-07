@@ -664,6 +664,7 @@ const styles = {
         position: 'relative',
     },
     gallerySelect: {
+        maxWidth: '320px',
         appearance: 'none',
         padding: '10px 40px 10px 16px',
         borderRadius: BORDER_RADIUS.lg,
@@ -936,6 +937,7 @@ const styles = {
         color: COLORS.text.tertiary,
     },
     sortDropdown: {
+        maxWidth: '320px',
         padding: '10px 16px',
         borderRadius: BORDER_RADIUS.lg,
         border: `1px solid ${COLORS.border.default}`,

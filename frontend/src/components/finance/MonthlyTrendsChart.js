@@ -4,6 +4,7 @@
 // Location: src/components/finance/MonthlyTrendsChart.js
 
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { toast } from 'react-toastify';
 import {
   LineChart,
@@ -253,7 +254,7 @@ export const MonthlyTrendsChart = ({ schools, isVisible = true }) => {
       )}
 
       {/* Custom Date Modal */}
-      {showCustomModal && (
+      {showCustomModal && createPortal((
         <div onClick={() => setShowCustomModal(false)} style={styles.modalOverlay}>
           <div onClick={(e) => e.stopPropagation()} style={styles.modalContent}>
             <h3 style={styles.modalTitle}>Select Custom Date Range</h3>
@@ -288,7 +289,7 @@ export const MonthlyTrendsChart = ({ schools, isVisible = true }) => {
             </div>
           </div>
         </div>
-      )}
+      ), document.body)}
     </div>
   );
 };

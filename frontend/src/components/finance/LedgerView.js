@@ -1,5 +1,6 @@
 // Combined ledger: every transaction in date order with Withdrawal / Deposit / running Balance.
 import React, { useEffect, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import axios from 'axios';
 import { accountLabel } from '../common/ui/AccountSelect';
 import { API_URL, getAuthHeaders } from '../../api';
@@ -11,7 +12,7 @@ const s = {
   bar: { display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12, alignItems: 'center' },
   input: {
     padding: '8px 10px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.25)',
-    background: 'rgba(255,255,255,0.08)', color: '#fff',
+    background: 'rgba(255,255,255,0.08)', color: '#fff', maxWidth: 320,
   },
   table: { width: '100%', borderCollapse: 'collapse', color: '#fff', fontSize: 13 },
   th: {
@@ -172,14 +173,15 @@ export function LedgerView({ accounts = [], onChange }) {
       <p style={{ ...s.muted, marginTop: 8 }}>
         Combined view skips transfers between your own Cash/Bank accounts (they don't change the total).
       </p>
-      {editing && (
+      {editing && createPortal(
         <LedgerEntryForm
           entry={editing === 'new' ? null : editing}
           accounts={accounts}
           defaultAccountId={account !== 'all' ? account : undefined}
           onClose={() => setEditing(null)}
           onSaved={changed}
-        />
+        />,
+        document.body
       )}
     </div>
   );

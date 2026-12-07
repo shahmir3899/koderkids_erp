@@ -6,7 +6,7 @@
 import React from 'react';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faChevronLeft, faChevronRight, faTimes } from '@fortawesome/free-solid-svg-icons';
-import { COLORS, SIDEBAR, BORDER_RADIUS, TRANSITIONS } from '../../utils/designConstants';
+import { SIDEBAR, TRANSITIONS } from '../../utils/designConstants';
 
 /**
  * SidebarHeader Component
@@ -33,7 +33,7 @@ const SidebarHeader = ({ isOpen, onToggle, isMobileOverlay = false }) => {
 
       {/* Toggle Button (desktop) or Close Button (mobile overlay) */}
       <button
-        style={isMobileOverlay ? styles.closeBtn : styles.toggleBtn}
+        style={isMobileOverlay ? styles.closeBtn : styles.toggleBtn(isOpen)}
         onClick={onToggle}
         aria-label={isMobileOverlay ? 'Close sidebar' : (isOpen ? 'Collapse sidebar' : 'Expand sidebar')}
       >
@@ -50,13 +50,13 @@ const styles = {
     display: 'flex',
     alignItems: 'center',
     height: SIDEBAR.headerHeight,
-    padding: '0.75rem',
     borderBottom: '1px solid rgba(255, 255, 255, 0.1)',
     position: 'relative',
     overflow: 'hidden',
     gap: '0.5rem',
     justifyContent: isOpen ? 'flex-start' : 'center',
-    paddingLeft: isOpen ? '1rem' : '0.75rem',
+    padding: isOpen ? '0.75rem 0.75rem 0.75rem 1rem' : '0.75rem 0.5rem',
+    flexShrink: 0,
   }),
 
   logoWrapper: {
@@ -89,12 +89,12 @@ const styles = {
     flex: 1,
   },
 
-  toggleBtn: {
-    position: 'absolute',
-    right: '0.5rem',
-    top: '50%',
-    transform: 'translateY(-50%)',
-    width: '28px',
+  toggleBtn: (isOpen) => ({
+    // Collapsed: sits beside the logo instead of on top of it
+    ...(isOpen
+      ? { position: 'absolute', right: '0.5rem', top: '50%', transform: 'translateY(-50%)' }
+      : { flexShrink: 0 }),
+    width: isOpen ? '28px' : '24px',
     height: '28px',
     background: 'rgba(255, 255, 255, 0.2)',
     border: 'none',
@@ -106,8 +106,8 @@ const styles = {
     color: 'white',
     fontSize: '12px',
     zIndex: 100,
-    transition: `all ${TRANSITIONS.normal} ease`,
-  },
+    transition: `background ${TRANSITIONS.normal} ease`,
+  }),
 
   closeBtn: {
     position: 'absolute',
@@ -126,7 +126,7 @@ const styles = {
     color: 'white',
     fontSize: '14px',
     zIndex: 100,
-    transition: `all ${TRANSITIONS.normal} ease`,
+    transition: `background ${TRANSITIONS.normal} ease`,
   },
 };
 

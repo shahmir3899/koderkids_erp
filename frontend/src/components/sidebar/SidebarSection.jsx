@@ -17,9 +17,10 @@ import SidebarDropdown from './SidebarDropdown';
  * @param {object} openDropdowns - Object tracking which dropdowns are open
  * @param {function} toggleDropdown - Callback to toggle dropdown state
  * @param {string} role - User's role
+ * @param {string} activePath - The one menu path that matches the current URL
  * @param {function} onNavigate - Callback when a nav item is clicked (for mobile close)
  */
-const SidebarSection = ({ section, isOpen, openDropdowns, toggleDropdown, role, onNavigate }) => {
+const SidebarSection = ({ section, isOpen, openDropdowns, toggleDropdown, role, activePath, onNavigate }) => {
   if (!section || !section.items || section.items.length === 0) {
     return null;
   }
@@ -41,6 +42,7 @@ const SidebarSection = ({ section, isOpen, openDropdowns, toggleDropdown, role, 
               isDropdownOpen={!!openDropdowns[item.id]}
               onToggle={toggleDropdown}
               role={role}
+              activePath={activePath}
               onNavigate={onNavigate}
             />
           );
@@ -53,6 +55,7 @@ const SidebarSection = ({ section, isOpen, openDropdowns, toggleDropdown, role, 
             item={item}
             isOpen={isOpen}
             role={role}
+            activePath={activePath}
             onNavigate={onNavigate}
           />
         );

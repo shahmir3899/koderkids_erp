@@ -103,6 +103,7 @@ const styles = {
     fontSize: '0.95rem',
     cursor: 'pointer',
     minWidth: '150px',
+    maxWidth: '320px',
   },
   grid: {
     display: 'grid',

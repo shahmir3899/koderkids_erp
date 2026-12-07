@@ -3,8 +3,8 @@
 // ============================================
 // Location: src/components/sidebar/SidebarFooter.jsx
 
-import React from 'react';
-import { COLORS, SIDEBAR, BORDER_RADIUS, TRANSITIONS } from '../../utils/designConstants';
+import React, { useEffect, useState } from 'react';
+import { COLORS, TRANSITIONS } from '../../utils/designConstants';
 import LogoutButton from '../LogoutButton';
 
 /**
@@ -17,6 +17,10 @@ import LogoutButton from '../LogoutButton';
  * @param {string} [profilePhotoUrl] - URL to the user's profile photo (optional)
  */
 const SidebarFooter = ({ isOpen, username = 'Unknown', role = 'User', profilePhotoUrl }) => {
+  const [photoFailed, setPhotoFailed] = useState(false);
+  useEffect(() => setPhotoFailed(false), [profilePhotoUrl]);
+  const showPhoto = profilePhotoUrl && !photoFailed;
+
   // Generate initials as fallback
   const getInitials = (name) => {
     const parts = name.trim().split(/\s+/);
@@ -33,39 +37,27 @@ const SidebarFooter = ({ isOpen, username = 'Unknown', role = 'User', profilePho
       <div style={styles.userProfile(isOpen)}>
         {/* Avatar container */}
         <div style={styles.avatar}>
-          {/* Profile photo – shown when URL exists */}
-          {profilePhotoUrl && (
+          {/* Profile photo, or initials when there is none or it fails to load */}
+          {showPhoto ? (
             <img
               src={profilePhotoUrl}
-              alt={`${username} profile photo`}
+              alt={`${username}'s profile`}
               style={styles.avatarImage}
-              onError={(e) => {
-                e.target.style.display = 'none';
-              }}
+              onError={() => setPhotoFailed(true)}
             />
+          ) : (
+            <div style={styles.initialsFallback}>{initials}</div>
           )}
-
-          {/* Initials fallback – shown when no photo or load error */}
-          <div
-            style={{
-              ...styles.initialsFallback,
-              display: profilePhotoUrl ? 'none' : 'flex',
-            }}
-          >
-            {initials}
-          </div>
         </div>
 
-        {/* User Info and Logout (shown when expanded) */}
+        {/* User info (shown when expanded) */}
         {isOpen && (
-          <>
-            <div style={styles.userInfo}>
-              <span style={styles.userName}>{username}</span>
-              <span style={styles.userRole}> ({role})</span>
-            </div>
-            <LogoutButton style={styles.logoutBtn} />
-          </>
+          <div style={styles.userInfo}>
+            <span style={styles.userName}>{username}</span>
+            <span style={styles.userRole}> ({role})</span>
+          </div>
         )}
+        <LogoutButton style={styles.logoutBtn} />
       </div>
     </div>
   );
@@ -73,10 +65,7 @@ const SidebarFooter = ({ isOpen, username = 'Unknown', role = 'User', profilePho
 
 const styles = {
   footer: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
+    flexShrink: 0,
     padding: '0.75rem',
     borderTop: '1px solid rgba(255, 255, 255, 0.1)',
     background: 'rgba(255, 255, 255, 0.05)',
@@ -85,6 +74,7 @@ const styles = {
 
   userProfile: (isOpen) => ({
     display: 'flex',
+    flexDirection: isOpen ? 'row' : 'column',
     alignItems: 'center',
     gap: '0.5rem',
     padding: '0.375rem',

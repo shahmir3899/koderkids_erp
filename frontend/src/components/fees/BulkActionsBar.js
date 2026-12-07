@@ -15,6 +15,7 @@ import {
   BORDER_RADIUS,
   TRANSITIONS,
   MIXINS,
+  Z_INDEX,
 } from '../../utils/designConstants';
 
 // Responsive Hook
@@ -276,7 +277,7 @@ const ConfirmModal = ({
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
-      zIndex: 50,
+      zIndex: Z_INDEX.modal,
       padding: SPACING.md,
     },
     modal: {

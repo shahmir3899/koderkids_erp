@@ -1443,6 +1443,7 @@ const styles = {
         fontWeight: FONT_WEIGHTS.medium,
     },
     groupingSelect: {
+        maxWidth: '320px',
         padding: '8px 12px',
         borderRadius: BORDER_RADIUS.md,
         border: `1px solid ${COLORS.border.default}`,

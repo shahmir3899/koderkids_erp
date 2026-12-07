@@ -29,7 +29,7 @@ import {
   faClipboardList,
   faVideo,
 } from "@fortawesome/free-solid-svg-icons";
-import { isStudentFeatureEnabled } from '../constants/studentSubtypePolicy';
+import { getDefaultDashboardPath, isStudentFeatureEnabled } from '../constants/studentSubtypePolicy';
 
 /**
  * Menu sections organized by functionality
@@ -49,15 +49,7 @@ export const MENU_SECTIONS = {
         id: 'dashboard',
         label: 'Dashboard',
         icon: faTachometerAlt,
-        path: (role) => {
-          const routes = {
-            'Admin': '/admindashboard',
-            'Teacher': '/teacherdashboard',
-            'Student': '/student-dashboard',
-            'BDM': '/crm/dashboard',
-          };
-          return routes[role] || '/publicdashboard';
-        },
+        path: (role) => getDefaultDashboardPath(role, localStorage.getItem('studentSubtype')),
         roles: ['Admin', 'Teacher', 'Student', 'BDM'],
       },
     ],
@@ -543,17 +535,31 @@ export const getMenuForRole = (role, studentSubtype = '') => {
 };
 
 /**
- * Helper function to check if a path is active
- * @param {string} currentPath - Current router path
- * @param {string} itemPath - Menu item path
- * @param {string} itemId - Menu item id
- * @returns {boolean} Whether the item is active
+ * Resolve a menu item's path (string or function of role)
  */
-export const isPathActive = (currentPath, itemPath, itemId) => {
-  if (currentPath === itemPath) return true;
-  if (currentPath.startsWith(itemPath) && itemPath !== '/') return true;
-  if (currentPath.includes(itemId)) return true;
-  return false;
+export const resolveItemPath = (item, role) =>
+  (typeof item.path === 'function' ? item.path(role) : item.path);
+
+/**
+ * Find the single menu path that best matches the current URL: the longest menu path
+ * that equals the URL or is a parent of it. Letter case is ignored, like the router.
+ * @param {string} pathname - Current router path
+ * @param {object} sections - Result of getMenuForRole
+ * @param {string} role - User role
+ * @returns {string} The matching menu path, or '' when nothing matches
+ */
+export const getActivePath = (pathname, sections, role) => {
+  const current = pathname.toLowerCase();
+
+  return Object.values(sections)
+    .flatMap((section) => section.items)
+    .flatMap((item) => item.subItems || [item])
+    .map((item) => resolveItemPath(item, role))
+    .filter((path) => {
+      const candidate = path.toLowerCase();
+      return current === candidate || current.startsWith(candidate + '/');
+    })
+    .reduce((best, path) => (path.length > best.length ? path : best), '');
 };
 
 /**
@@ -574,7 +580,8 @@ export const getDashboardPath = (role) => {
 export default {
   MENU_SECTIONS,
   getMenuForRole,
-  isPathActive,
+  resolveItemPath,
+  getActivePath,
   getDashboardPath,
 };
 

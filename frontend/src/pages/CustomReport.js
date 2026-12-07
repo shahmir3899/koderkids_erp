@@ -538,6 +538,7 @@ const getResponsiveStyles = (isMobile, isTablet) => ({
     justifyContent: 'center',
   },
   toolbarSelect: {
+    maxWidth: '320px',
     padding: isMobile ? `${SPACING.sm} ${SPACING.md}` : `${SPACING.xs} ${SPACING.sm}`,
     backgroundColor: 'rgba(30, 30, 50, 0.95)',
     border: '1px solid rgba(255, 255, 255, 0.2)',

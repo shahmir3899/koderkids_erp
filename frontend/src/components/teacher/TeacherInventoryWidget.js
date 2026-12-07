@@ -105,9 +105,9 @@ export const TeacherInventoryWidget = ({
       <div style={styles.header}>
         <h3 style={{ ...styles.title, ...(isMobile ? { color: COLORS.text.white } : {}) }}>📚 My Teaching Resources</h3>
         <button 
-          style={styles.viewAllButton}
+          style={{ ...styles.viewAllButton, ...(isMobile ? { color: COLORS.text.white } : {}) }}
           onClick={() => window.location.href = '/inventory-dashboard'}
-          onMouseEnter={(e) => e.target.style.background = COLORS.background.offWhite}
+          onMouseEnter={(e) => e.target.style.background = isMobile ? COLORS.background.whiteStrong : COLORS.background.offWhite}
           onMouseLeave={(e) => e.target.style.background = 'none'}
         >
           View All →
@@ -117,48 +117,48 @@ export const TeacherInventoryWidget = ({
       {/* Stats Grid */}
       <div style={{ ...styles.statsGrid, gridTemplateColumns: isMobile ? 'repeat(2, 1fr)' : 'repeat(auto-fit, minmax(140px, 1fr))' }}>
         {/* Total Items */}
-        <div style={styles.statCard}>
+        <div style={{ ...styles.statCard, ...(isMobile ? { backgroundColor: COLORS.background.whiteMedium } : {}) }}>
           <div style={styles.statIcon}>📦</div>
           <div style={{ ...styles.statValue, ...(isMobile ? { color: COLORS.text.white } : {}) }}>{data.totalItems}</div>
           <div style={{ ...styles.statLabel, ...(isMobile ? { color: COLORS.text.whiteSubtle } : {}) }}>Total Items</div>
-          <div style={styles.statSubtext}>At my schools</div>
+          <div style={{ ...styles.statSubtext, ...(isMobile ? { color: COLORS.text.whiteSubtle } : {}) }}>At my schools</div>
         </div>
 
         {/* Available */}
-        <div style={styles.statCard}>
+        <div style={{ ...styles.statCard, ...(isMobile ? { backgroundColor: COLORS.background.whiteMedium } : {}) }}>
           <div style={styles.statIcon}>✅</div>
-          <div style={{ ...styles.statValue, color: COLORS.status.success }}>
+          <div style={{ ...styles.statValue, color: isMobile ? COLORS.text.white : COLORS.status.success }}>
             {data.availableItems}
           </div>
           <div style={{ ...styles.statLabel, ...(isMobile ? { color: COLORS.text.whiteSubtle } : {}) }}>Available</div>
-          <div style={styles.statSubtext}>Ready to use</div>
+          <div style={{ ...styles.statSubtext, ...(isMobile ? { color: COLORS.text.whiteSubtle } : {}) }}>Ready to use</div>
         </div>
 
         {/* Assigned to Me */}
-        <div style={styles.statCard}>
+        <div style={{ ...styles.statCard, ...(isMobile ? { backgroundColor: COLORS.background.whiteMedium } : {}) }}>
           <div style={styles.statIcon}>👤</div>
-          <div style={{ ...styles.statValue, color: COLORS.primary }}>
+          <div style={{ ...styles.statValue, color: isMobile ? COLORS.text.white : COLORS.primary }}>
             {data.assignedToMe}
           </div>
           <div style={{ ...styles.statLabel, ...(isMobile ? { color: COLORS.text.whiteSubtle } : {}) }}>Assigned to Me</div>
-          <div style={styles.statSubtext}>Currently using</div>
+          <div style={{ ...styles.statSubtext, ...(isMobile ? { color: COLORS.text.whiteSubtle } : {}) }}>Currently using</div>
         </div>
 
         {/* Categories Count */}
-        <div style={styles.statCard}>
+        <div style={{ ...styles.statCard, ...(isMobile ? { backgroundColor: COLORS.background.whiteMedium } : {}) }}>
           <div style={styles.statIcon}>📁</div>
-          <div style={{ ...styles.statValue, color: COLORS.status.info }}>
+          <div style={{ ...styles.statValue, color: isMobile ? COLORS.text.white : COLORS.status.info }}>
             {data.categoriesCount}
           </div>
           <div style={{ ...styles.statLabel, ...(isMobile ? { color: COLORS.text.whiteSubtle } : {}) }}>Categories</div>
-          <div style={styles.statSubtext}>Different types</div>
+          <div style={{ ...styles.statSubtext, ...(isMobile ? { color: COLORS.text.whiteSubtle } : {}) }}>Different types</div>
         </div>
       </div>
 
       {/* Category Breakdown */}
       {data.categoryBreakdown.length > 0 && (
         <div style={styles.categorySection}>
-          <h4 style={styles.sectionTitle}>📊 My Items by Category</h4>
+          <h4 style={{ ...styles.sectionTitle, ...(isMobile ? { color: COLORS.text.white } : {}) }}>📊 My Items by Category</h4>
           <div style={styles.categoryList}>
             {data.categoryBreakdown.map((cat, idx) => (
               <div key={idx} style={{ ...styles.categoryItem, gridTemplateColumns: isMobile ? '70px 1fr 30px' : '100px 1fr 40px' }}>
@@ -171,7 +171,7 @@ export const TeacherInventoryWidget = ({
                     }}
                   />
                 </div>
-                <div style={styles.categoryCount}>{cat.count}</div>
+                <div style={{ ...styles.categoryCount, ...(isMobile ? { color: COLORS.text.white } : {}) }}>{cat.count}</div>
               </div>
             ))}
           </div>
@@ -182,10 +182,10 @@ export const TeacherInventoryWidget = ({
       {data.assignedToMe === 0 && (
         <div style={styles.emptyState}>
           <div style={{ fontSize: FONT_SIZES['4xl'], marginBottom: SPACING.sm }}>📦</div>
-          <div style={{ fontSize: FONT_SIZES.base, fontWeight: FONT_WEIGHTS.semibold, color: COLORS.text.primary, marginBottom: SPACING.xs }}>
+          <div style={{ fontSize: FONT_SIZES.base, fontWeight: FONT_WEIGHTS.semibold, color: isMobile ? COLORS.text.white : COLORS.text.primary, marginBottom: SPACING.xs }}>
             No items assigned yet
           </div>
-          <div style={{ fontSize: FONT_SIZES.sm, color: COLORS.text.tertiary }}>
+          <div style={{ fontSize: FONT_SIZES.sm, color: isMobile ? COLORS.text.whiteMedium : COLORS.text.tertiary }}>
             Contact your administrator to request teaching resources
           </div>
         </div>

@@ -48,7 +48,7 @@ const ClassSettingsPage = () => {
   const styles = getStyles();
 
   return (
-    <div style={styles.page}>
+    <div style={styles.page} className="mobile-page-padding">
       <button onClick={() => navigate('/online-classes/teacher')} style={styles.backLink}>
         ← Back to Classes
       </button>
@@ -130,11 +130,11 @@ const ClassSettingsPage = () => {
 };
 
 const Section = ({ title, children }) => (
-  <div style={{ marginBottom: SPACING[6] }}>
+  <div style={{ marginBottom: SPACING.xl }}>
     <p style={{
       fontSize: FONT_SIZES.xs, fontWeight: FONT_WEIGHTS.semibold,
       color: COLORS.text.secondary, textTransform: 'uppercase', letterSpacing: '0.05em',
-      margin: `0 0 ${SPACING[3]}`,
+      margin: `0 0 ${SPACING.md}`,
     }}>
       {title}
     </p>
@@ -147,7 +147,7 @@ const Section = ({ title, children }) => (
 const ToggleRow = ({ label, hint, checked, onChange }) => (
   <div style={{
     display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-    padding: `${SPACING[4]} ${SPACING[4]}`,
+    padding: `${SPACING.lg} ${SPACING.lg}`,
     borderBottom: `1px solid ${COLORS.border.light}`,
   }}>
     <div>
@@ -156,11 +156,14 @@ const ToggleRow = ({ label, hint, checked, onChange }) => (
     </div>
     <button
       type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
       onClick={() => onChange(!checked)}
       style={{
         width: 44, height: 24, borderRadius: 12, border: 'none', cursor: 'pointer',
         background: checked ? COLORS.primary : COLORS.border.default,
-        position: 'relative', transition: 'background 0.2s', flexShrink: 0, marginLeft: SPACING[4],
+        position: 'relative', transition: 'background 0.2s', flexShrink: 0, marginLeft: SPACING.lg,
       }}
     >
       <span style={{
@@ -172,28 +175,28 @@ const ToggleRow = ({ label, hint, checked, onChange }) => (
 );
 
 const getStyles = () => ({
-  page: { padding: SPACING[6], maxWidth: 600, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: SPACING[4] },
+  page: { padding: SPACING.xl, maxWidth: 600, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: SPACING.lg },
   backLink: {
-    background: 'none', border: 'none', color: COLORS.primary, cursor: 'pointer',
+    background: 'none', border: 'none', color: COLORS.text.white, cursor: 'pointer',
     fontSize: FONT_SIZES.sm, fontWeight: FONT_WEIGHTS.medium, padding: 0, alignSelf: 'flex-start',
   },
   card: {
-    background: '#fff', borderRadius: BORDER_RADIUS.xl, padding: SPACING[8],
+    background: '#fff', borderRadius: BORDER_RADIUS.xl, padding: SPACING['2xl'],
     boxShadow: '0 2px 12px rgba(0,0,0,0.08)',
   },
   title: { fontSize: FONT_SIZES['2xl'], fontWeight: FONT_WEIGHTS.bold, color: COLORS.text.primary, margin: 0 },
-  subtitle: { fontSize: FONT_SIZES.sm, color: COLORS.text.secondary, margin: `${SPACING[1]} 0 ${SPACING[6]}` },
-  selectRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: `${SPACING[3]} ${SPACING[4]}` },
+  subtitle: { fontSize: FONT_SIZES.sm, color: COLORS.text.secondary, margin: `${SPACING.xs} 0 ${SPACING.xl}` },
+  selectRow: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: `${SPACING.md} ${SPACING.lg}` },
   fieldLabel: { fontSize: FONT_SIZES.sm, color: COLORS.text.primary },
   select: {
-    padding: `${SPACING[2]} ${SPACING[3]}`, border: `1px solid ${COLORS.border.default}`,
+    padding: `${SPACING.sm} ${SPACING.md}`, border: `1px solid ${COLORS.border.default}`,
     borderRadius: BORDER_RADIUS.lg, fontSize: FONT_SIZES.sm, outline: 'none',
   },
-  footer: { display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: SPACING[4] },
+  footer: { display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: SPACING.lg },
   savedMsg: { fontSize: FONT_SIZES.sm, color: COLORS.status.success },
   saveBtn: {
     background: COLORS.primary, border: 'none', borderRadius: BORDER_RADIUS.lg,
-    color: '#fff', padding: `${SPACING[3]} ${SPACING[6]}`,
+    color: '#fff', padding: `${SPACING.md} ${SPACING.xl}`,
     fontWeight: FONT_WEIGHTS.semibold, fontSize: FONT_SIZES.sm, cursor: 'pointer',
   },
 });

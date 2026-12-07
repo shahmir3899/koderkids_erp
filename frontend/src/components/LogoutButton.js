@@ -70,7 +70,7 @@ const defaultStyles = {
         boxShadow: `0 2px 8px rgba(220, 53, 69, 0.3)`,
     },
     buttonHover: {
-        backgroundColor: COLORS.status.danger,
+        backgroundColor: COLORS.status.errorDark,
         transform: "scale(1.1)",
         boxShadow: `0 4px 12px rgba(220, 53, 69, 0.5)`,
     },

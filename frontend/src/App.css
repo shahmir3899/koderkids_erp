@@ -24,12 +24,18 @@ html, body {
 }
 
 /* Form Inputs */
-input, select {
+/* :where() keeps this as weak as a plain "input" selector, so page styles still win. */
+input:where(:not([type="checkbox"]):not([type="radio"])), select {
   @apply w-full p-3 text-base my-2 border border-gray-200 rounded-md transition-all;
 }
-/* Ensure inputs have max width on larger screens (mobile-first approach) */
-@screen sm {
-  input, select { @apply max-w-xs; }
+/* Date and time fields with white text sit on dark backgrounds: give them a light picker icon.
+   Matches the inline text color; the leading space keeps "background-color" from matching. */
+input:is([type="date"], [type="time"], [type="month"], [type="datetime-local"]):is(
+  [style^="color: rgb(255, 255, 255)"], [style*=" color: rgb(255, 255, 255)"],
+  [style^="color: rgba(255, 255, 255"], [style*=" color: rgba(255, 255, 255"],
+  [style^="color: white"], [style*=" color: white"]
+) {
+  color-scheme: dark;
 }
 input:focus, select:focus {
   @apply border-indigo-600 outline-none ring-2 ring-indigo-200 ring-opacity-50;
@@ -547,7 +553,6 @@ select optgroup {
 /* Transactions filter bar: one field height, readable hints. */
 .kk-filters input,
 .kk-filters select {
-  max-width: none;
   margin: 0;
   min-height: 42px;
 }
@@ -557,13 +562,12 @@ select optgroup {
   opacity: 1;
 }
 
-/* Side drawer and ledger dialog: fields fill their column instead of the site-wide max-width. */
+/* Side drawer and ledger dialog. */
 .kk-panel {
   color-scheme: dark;
 }
 .kk-panel input,
 .kk-panel select {
-  max-width: none;
   margin-bottom: 0;
 }
 .kk-panel input[type="checkbox"] {

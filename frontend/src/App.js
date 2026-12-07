@@ -282,6 +282,7 @@ const AppContent = React.memo(function AppContent() {
       {/* Floating hamburger button for mobile/tablet */}
       {!isPublicRoute && isMobileOrTablet && !mobileSidebarVisible && (
         <button
+          id="mobile-menu-button"
           onClick={() => setMobileSidebarVisible(true)}
           style={{
             position: 'fixed',
@@ -368,8 +369,8 @@ const AppContent = React.memo(function AppContent() {
           backgroundColor: isPublicRoute ? 'white' : 'transparent',
           overflowX: 'hidden',
           overflowY: 'auto',
+          // No zIndex here: it would trap every page's modals under the sidebar and hamburger.
           position: 'relative',
-          zIndex: 1
         }}
       >
         <Routes>
@@ -383,7 +384,7 @@ const AppContent = React.memo(function AppContent() {
       <Route path="/lessons" element={<LessonsPage />} />
       <Route path="/reports" element={<ProtectedRoute element={<ReportsPage />} allowedRoles={["Admin", "Teacher"]} />} />
       <Route path="/schools" element={<ProtectedRoute element={<SchoolsPage />} allowedRoles={["Admin", "Teacher", "BDM"]} />} />
-      <Route path="/teacherDashboard" element={<ProtectedRoute element={<TeacherDashboardFigma />} allowedRoles={["Teacher"]} />} />
+      <Route path="/teacherdashboard" element={<ProtectedRoute element={<TeacherDashboardFigma />} allowedRoles={["Teacher"]} />} />
       
 
       <Route path="/robot-chat" element={<ProtectedRoute element={<RobotChat />} allowedRoles={["Admin", "Teacher", "Student"]} />} />
@@ -462,7 +463,7 @@ const AppContent = React.memo(function AppContent() {
 
         {/* NEW ROUTES: Add these two – protected */}
       <Route path="/books-tree" element={<ProtectedRoute element={<BookSelectPage/>} allowedRoles={["Admin", "Teacher"]} />} />
-      <Route path="/books-upload" element={<ProtectedRoute element={CSVUpload} allowedRoles={["Admin", "Teacher"]} />} />
+      <Route path="/books-upload" element={<ProtectedRoute element={<CSVUpload />} allowedRoles={["Admin", "Teacher"]} />} />
         {/* Password Reset Routes - NEW */}
         <Route path="/forgot-password" element={<PasswordResetRequestPage />} />
         <Route path="/reset-password/:uid/:token" element={<PasswordResetConfirmPage />} />

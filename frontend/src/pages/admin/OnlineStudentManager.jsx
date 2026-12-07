@@ -392,6 +392,7 @@ const OnlineStudentManager = () => {
 
   const tableStyle = {
     width: '100%',
+    minWidth: 720,
     borderCollapse: 'collapse',
     ...MIXINS.glassmorphicCard,
     borderRadius: BORDER_RADIUS.MD,
@@ -523,6 +524,7 @@ const OnlineStudentManager = () => {
 
           {/* Students Table */}
           {filteredStudents.length > 0 ? (
+            <div style={{ overflowX: 'auto' }}>
             <table style={tableStyle}>
               <thead style={tableHeaderStyle}>
                 <tr>
@@ -556,6 +558,7 @@ const OnlineStudentManager = () => {
                 ))}
               </tbody>
             </table>
+            </div>
           ) : (
             <div style={{
               ...emptyStateStyle,

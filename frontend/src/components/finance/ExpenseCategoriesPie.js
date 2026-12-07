@@ -4,6 +4,7 @@
 // Location: src/components/finance/ExpenseCategoriesPie.js
 
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { toast } from 'react-toastify';
 import {
   PieChart,
@@ -407,7 +408,7 @@ export const ExpenseCategoriesPie = ({ schools }) => {
       )}
 
       {/* Custom Date Modal */}
-      {showCustomModal && (
+      {showCustomModal && createPortal((
         <div
           onClick={() => setShowCustomModal(false)}
           style={{
@@ -499,7 +500,7 @@ export const ExpenseCategoriesPie = ({ schools }) => {
             </div>
           </div>
         </div>
-      )}
+      ), document.body)}
     </div>
   );
 };

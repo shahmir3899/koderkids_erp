@@ -43,7 +43,7 @@ export const FinancialSummaryCard = ({
     {
       label: 'Total Fee',
       value: totalFee,
-      color: COLORS.text.primary,
+      color: COLORS.text.white,
       bgColor: 'rgba(59, 130, 246, 0.08)',
       borderColor: 'rgba(59, 130, 246, 0.2)',
     },
@@ -126,7 +126,7 @@ const styles = {
   label: {
     fontSize: FONT_SIZES.sm,
     fontWeight: FONT_WEIGHTS.semibold,
-    color: COLORS.text.secondary,
+    color: COLORS.text.whiteMedium,
     textTransform: 'uppercase',
     letterSpacing: '0.06em',
     marginBottom: SPACING.sm,
@@ -141,7 +141,7 @@ const styles = {
   loadingText: {
     textAlign: 'center',
     padding: SPACING.xl,
-    color: COLORS.text.secondary,
+    color: COLORS.text.whiteMedium,
     fontSize: FONT_SIZES.base,
     fontFamily: 'Inter, sans-serif',
   },

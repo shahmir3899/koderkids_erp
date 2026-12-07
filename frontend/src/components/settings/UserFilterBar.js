@@ -290,6 +290,7 @@ const styles = {
   },
 
   select: {
+    maxWidth: '320px',
     padding: `${SPACING.md} ${SPACING.lg}`,
     ...MIXINS.glassmorphicSelect,
     borderRadius: BORDER_RADIUS.lg,

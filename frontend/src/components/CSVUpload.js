@@ -61,8 +61,9 @@ export default function CSVUpload() {
   };
 
   return (
-    <div style={{ padding: 24, maxWidth: 760 }}>
-      <h3>Upload Book (CSV or JSON)</h3>
+    <div className="mobile-page-padding" style={{ padding: 24 }}>
+    <div style={{ padding: 24, maxWidth: 760, background: '#fff', borderRadius: 12 }}>
+      <h3 className="text-xl font-semibold mb-2">Upload Book (CSV or JSON)</h3>
       <p style={{ color: '#555' }}>
         <b>CSV</b> columns: <b>Book</b>, <b>Topic</b> (e.g. &quot;2.3 Loops&quot;), <b>Class Activity</b>,{' '}
         <b>Home Activity</b>, optional <b>Chapter Title</b>. <b>JSON</b> carries everything (lesson text,
@@ -85,10 +86,10 @@ export default function CSVUpload() {
         </label>
       </div>
 
-      <button onClick={() => send(true)} disabled={!file || busy}>
+      <button className="px-4 py-2 rounded-lg bg-indigo-600 text-white font-medium disabled:opacity-50 disabled:cursor-not-allowed" onClick={() => send(true)} disabled={!file || busy}>
         {busy ? 'Working...' : 'Preview (saves nothing)'}
       </button>{' '}
-      <button onClick={() => send(false)} disabled={!file || busy}>
+      <button className="px-4 py-2 rounded-lg bg-indigo-600 text-white font-medium disabled:opacity-50 disabled:cursor-not-allowed" onClick={() => send(false)} disabled={!file || busy}>
         Import
       </button>
 
@@ -125,6 +126,7 @@ export default function CSVUpload() {
           ))}
         </div>
       )}
+    </div>
     </div>
   );
 }

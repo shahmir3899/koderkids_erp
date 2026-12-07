@@ -335,8 +335,8 @@ export default function TimeSlotTab() {
           No time slots found. Click "+ New Time Slot" to create one.
         </div>
       ) : (
-        <div style={{ ...MIXINS.glassmorphicCard, borderRadius: BR.md, overflow: 'hidden' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <div style={{ ...MIXINS.glassmorphicCard, borderRadius: BR.md, overflowX: 'auto' }}>
+          <table style={{ width: '100%', minWidth: 760, borderCollapse: 'collapse' }}>
             <thead style={{ background: 'rgba(255,255,255,0.08)' }}>
               <tr>
                 <th style={thStyle}>Label</th>

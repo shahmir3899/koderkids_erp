@@ -221,6 +221,7 @@ export const RichTextEditor = ({
   };
 
   const selectStyle = {
+    maxWidth: '320px',
     padding: `${SPACING.xs} ${SPACING.xs}`,
     ...MIXINS.glassmorphicSelect,
     borderRadius: BORDER_RADIUS.xs,

@@ -8,6 +8,7 @@
  */
 
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { format } from 'date-fns';
 
 import {
@@ -18,6 +19,7 @@ import {
   BORDER_RADIUS,
   TRANSITIONS,
   MIXINS,
+  Z_INDEX,
 } from '../../utils/designConstants';
 import { useResponsive } from '../../hooks/useResponsive';
 
@@ -149,7 +151,7 @@ const SchoolInvoiceCard = ({
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
-      zIndex: 50,
+      zIndex: Z_INDEX.modal,
       padding: SPACING.md,
     },
     modal: {
@@ -162,7 +164,7 @@ const SchoolInvoiceCard = ({
     },
   };
 
-  const Confirm = ({ title, text, label, color, onYes, onNo }) => (
+  const Confirm = ({ title, text, label, color, onYes, onNo }) => createPortal(
     <div style={styles.overlay}>
       <div style={styles.modal}>
         <h3 style={{ margin: 0, marginBottom: SPACING.sm, fontSize: FONT_SIZES.lg }}>{title}</h3>
@@ -172,7 +174,8 @@ const SchoolInvoiceCard = ({
           <button onClick={onYes} style={{ ...styles.btn, background: color, border: 'none' }}>{label}</button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 
   return (

@@ -10,7 +10,7 @@ const s = {
   form: { display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
   input: {
     padding: '8px 10px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.25)',
-    background: 'rgba(255,255,255,0.08)', color: '#fff', minWidth: 160,
+    background: 'rgba(255,255,255,0.08)', color: '#fff', minWidth: 160, maxWidth: 320,
   },
   btn: (bg) => ({
     padding: '8px 14px', borderRadius: 8, border: 'none', cursor: 'pointer',

@@ -1,9 +1,18 @@
 import React, { useState, useEffect } from "react";
-import { Navigate, useLocation } from "react-router-dom";
+import { Navigate } from "react-router-dom";
+import { toast } from "react-toastify";
 import { getDefaultDashboardPath } from "../constants/studentSubtypePolicy";
 
+// Shows a message once after render, then sends the user to a page they may open.
+function UnauthorizedRedirect({ to }) {
+    useEffect(() => {
+        toast.error("You don't have access to that page.", { toastId: "unauthorized" });
+    }, []);
+
+    return <Navigate to={to} replace />;
+}
+
 function ProtectedRoute({ element, allowedRoles, allowedStudentSubtypes }) {
-    const location = useLocation();
     const [isAuthenticated, setIsAuthenticated] = useState(!!localStorage.getItem("access"));
     const role = localStorage.getItem("role");  // ✅ Get user role from storage
     const studentSubtype = localStorage.getItem("studentSubtype") || "";
@@ -20,19 +29,14 @@ function ProtectedRoute({ element, allowedRoles, allowedStudentSubtypes }) {
         };
     }, []);
 
-    console.log("🔍 Checking authentication. Token:", localStorage.getItem("access"));
-    console.log("🔍 User role:", role);
-    //console.log("🔍 Username:", username);
-
     // ✅ If user is not authenticated, redirect to login
     if (!isAuthenticated) {
         return <Navigate to="/login"  replace />;
     }
 
-    // ✅ If user is authenticated but role is not allowed, redirect to home
+    // ✅ If user is authenticated but role is not allowed, redirect to their own dashboard
     if (allowedRoles && !allowedRoles.includes(role)) {
-        alert("Unauthorized access. Redirecting to home.");
-        return <Navigate to="/" replace />;
+        return <UnauthorizedRedirect to={getDefaultDashboardPath(role, studentSubtype)} />;
     }
 
     if (

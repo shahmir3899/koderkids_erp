@@ -5,6 +5,7 @@
  */
 
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { TASK_STATUSES, taskConstants, taskErrorHandling, taskApiService } from '../../utils/taskApi';
 
 // Design Constants
@@ -256,7 +257,7 @@ const TaskActions = ({ task, onUpdate, onShowBulkModal, onShowEditModal }) => {
             )}
 
             {/* Completion Modal */}
-            {showCompletionModal && (
+            {showCompletionModal && createPortal((
                 <div style={styles.modalOverlay} onClick={() => setShowCompletionModal(false)}>
                     <div style={styles.modalContent} onClick={(e) => e.stopPropagation()}>
                         <div style={styles.modalHeader}>
@@ -308,7 +309,7 @@ const TaskActions = ({ task, onUpdate, onShowBulkModal, onShowEditModal }) => {
                         </div>
                     </div>
                 </div>
-            )}
+            ), document.body)}
         </div>
     );
 };

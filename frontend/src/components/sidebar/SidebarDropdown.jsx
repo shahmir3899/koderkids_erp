@@ -3,30 +3,30 @@
 // ============================================
 // Location: src/components/sidebar/SidebarDropdown.jsx
 
-import React, { useState, useRef, useEffect } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
+import { Link } from 'react-router-dom';
 import ReactDOM from 'react-dom';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faChevronDown, faChevronRight } from '@fortawesome/free-solid-svg-icons';
-import { COLORS, BORDER_RADIUS, TRANSITIONS, FONT_SIZES, SIDEBAR, TOUCH_TARGETS, Z_INDEX } from '../../utils/designConstants';
+import { resolveItemPath } from '../../config/menuConfig';
+import { BORDER_RADIUS, TRANSITIONS, FONT_SIZES, Z_INDEX } from '../../utils/designConstants';
 import SidebarItem from './SidebarItem';
-import { useResponsive } from '../../hooks/useResponsive';
 
 /**
  * FlyoutMenuItem Component
  * Individual item in the flyout menu with hover state (desktop collapsed only)
  */
-const FlyoutMenuItem = ({ subItem, role, onNavigate }) => {
+const FlyoutMenuItem = ({ subItem, role, activePath, onNavigate }) => {
   const [isItemHovered, setIsItemHovered] = useState(false);
-  const location = useLocation();
 
-  const path = typeof subItem.path === 'function' ? subItem.path(role) : subItem.path;
-  const isActive = location.pathname === path || location.pathname.startsWith(path + '/');
+  const path = resolveItemPath(subItem, role);
+  const isActive = path === activePath;
 
   return (
     <Link
       to={path}
       onClick={onNavigate}
+      aria-current={isActive ? 'page' : undefined}
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -46,6 +46,8 @@ const FlyoutMenuItem = ({ subItem, role, onNavigate }) => {
       }}
       onMouseEnter={() => setIsItemHovered(true)}
       onMouseLeave={() => setIsItemHovered(false)}
+      onFocus={() => setIsItemHovered(true)}
+      onBlur={() => setIsItemHovered(false)}
     >
       <FontAwesomeIcon
         icon={subItem.icon}
@@ -73,51 +75,118 @@ const FlyoutMenuItem = ({ subItem, role, onNavigate }) => {
  * @param {boolean} isDropdownOpen - Whether this dropdown is expanded
  * @param {function} onToggle - Callback to toggle dropdown state
  * @param {string} role - User's role
+ * @param {string} activePath - The one menu path that matches the current URL
  * @param {function} onNavigate - Callback when a sub-item is clicked (for mobile close)
  */
-const SidebarDropdown = ({ item, isOpen, isDropdownOpen, onToggle, role, onNavigate }) => {
+const SidebarDropdown = ({ item, isOpen, isDropdownOpen, onToggle, role, activePath, onNavigate }) => {
   const [isHovered, setIsHovered] = useState(false);
-  const [flyoutPosition, setFlyoutPosition] = useState({ top: 0, left: 0 });
+  // Where to draw the flyout (collapsed sidebar only); null = closed
+  const [flyoutPosition, setFlyoutPosition] = useState(null);
   const toggleRef = useRef(null);
-  const location = useLocation();
-  const { isMobile, isTablet } = useResponsive();
+  const flyoutRef = useRef(null);
+  const closeTimer = useRef(null);
+  const focusFlyoutOnOpen = useRef(false);
 
-  // Check if any sub-item is active
-  const isAnySubItemActive = item.subItems?.some((subItem) => {
-    const path = typeof subItem.path === 'function' ? subItem.path(role) : subItem.path;
-    return location.pathname === path || location.pathname.startsWith(path + '/');
-  });
+  const isFlyoutOpen = !isOpen && flyoutPosition !== null;
+  const isExpanded = isOpen ? isDropdownOpen : isFlyoutOpen;
 
-  // Calculate flyout position when hovered (desktop collapsed only)
+  const isAnySubItemActive = item.subItems?.some(
+    (subItem) => resolveItemPath(subItem, role) === activePath
+  );
+
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+
+  // Expanding the sidebar closes the flyout for good
   useEffect(() => {
-    if (isHovered && !isOpen && toggleRef.current && !isMobile && !isTablet) {
-      const rect = toggleRef.current.getBoundingClientRect();
-      setFlyoutPosition({
-        top: rect.top,
-        left: rect.right + 8,
-      });
+    if (isOpen) setFlyoutPosition(null);
+  }, [isOpen]);
+
+  // Keep the flyout on screen, and move focus into it when opened by keyboard
+  useLayoutEffect(() => {
+    if (!isFlyoutOpen || !flyoutRef.current) return;
+    const overflow = flyoutRef.current.getBoundingClientRect().bottom + 8 - window.innerHeight;
+    if (overflow > 0) {
+      setFlyoutPosition((pos) => ({ ...pos, top: Math.max(8, pos.top - overflow) }));
     }
-  }, [isHovered, isOpen, isMobile, isTablet]);
+    if (focusFlyoutOnOpen.current) {
+      focusFlyoutOnOpen.current = false;
+      flyoutRef.current.querySelector('a')?.focus();
+    }
+  }, [isFlyoutOpen]);
+
+  const openFlyout = () => {
+    clearTimeout(closeTimer.current);
+    if (isOpen || isFlyoutOpen) return;
+    const rect = toggleRef.current.getBoundingClientRect();
+    setFlyoutPosition({ top: rect.top, left: rect.right + 16 });
+  };
+
+  const closeFlyout = () => {
+    clearTimeout(closeTimer.current);
+    setFlyoutPosition(null);
+  };
+
+  const handleMouseEnter = () => {
+    setIsHovered(true);
+    openFlyout();
+  };
+
+  // Short delay so the mouse can cross the gap between the icon and the flyout
+  const handleMouseLeave = () => {
+    setIsHovered(false);
+    clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => setFlyoutPosition(null), 200);
+  };
+
+  const handleToggleClick = (e) => {
+    if (isOpen) {
+      onToggle(item.id);
+      return;
+    }
+    // detail === 0 means Enter/Space rather than a mouse click
+    const byKeyboard = e.detail === 0;
+    if (isFlyoutOpen) {
+      if (byKeyboard) flyoutRef.current?.querySelector('a')?.focus();
+      return;
+    }
+    focusFlyoutOnOpen.current = byKeyboard;
+    openFlyout();
+  };
+
+  const handleFlyoutKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      toggleRef.current?.focus();
+      closeFlyout();
+    } else if (e.key === 'Tab') {
+      // The flyout is at the end of <body>: go back to the toggle first, so Tab continues from there
+      toggleRef.current?.focus();
+      closeFlyout();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const links = Array.from(flyoutRef.current.querySelectorAll('a'));
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      const next = links.indexOf(document.activeElement) + step;
+      links[(next + links.length) % links.length].focus();
+    }
+  };
 
   return (
     <div
-      ref={toggleRef}
       style={styles.dropdownContainer}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
     >
       {/* Dropdown Toggle */}
       <div style={styles.navItem(isOpen)}>
-        <div
+        <button
+          type="button"
+          ref={toggleRef}
           style={styles.dropdownToggle(isOpen, isDropdownOpen, isHovered, isAnySubItemActive)}
-          onClick={() => {
-            if (isOpen) {
-              // Sidebar is expanded: toggle dropdown inline
-              onToggle(item.id);
-            }
-            // When collapsed on desktop: flyout handles it via hover
-            // When in mobile overlay: sidebar is always expanded, so this branch handles it
-          }}
+          onClick={handleToggleClick}
+          onKeyDown={(e) => { if (e.key === 'Escape') closeFlyout(); }}
+          aria-expanded={isExpanded}
+          aria-label={isOpen ? undefined : item.label}
         >
           {/* Icon */}
           <span style={styles.icon(isOpen)}>
@@ -140,7 +209,7 @@ const SidebarDropdown = ({ item, isOpen, isDropdownOpen, onToggle, role, onNavig
               <FontAwesomeIcon icon={faChevronRight} style={{ fontSize: '8px' }} />
             </span>
           )}
-        </div>
+        </button>
       </div>
 
       {/* Dropdown Menu (nested items) - shown when sidebar expanded */}
@@ -152,6 +221,7 @@ const SidebarDropdown = ({ item, isOpen, isDropdownOpen, onToggle, role, onNavig
               item={subItem}
               isOpen={isOpen}
               role={role}
+              activePath={activePath}
               isNested
               onNavigate={onNavigate}
             />
@@ -159,16 +229,16 @@ const SidebarDropdown = ({ item, isOpen, isDropdownOpen, onToggle, role, onNavig
         </div>
       )}
 
-      {/* Flyout Menu - shown when sidebar collapsed and hovered (desktop only) */}
-      {!isOpen && isHovered && !isMobile && !isTablet && ReactDOM.createPortal(
+      {/* Flyout Menu - shown when the sidebar is collapsed, on hover, click or Enter */}
+      {isFlyoutOpen && ReactDOM.createPortal(
         <div
-          style={{
-            ...styles.flyoutMenu,
-            top: flyoutPosition.top,
-            left: flyoutPosition.left,
-          }}
-          onMouseEnter={() => setIsHovered(true)}
-          onMouseLeave={() => setIsHovered(false)}
+          ref={flyoutRef}
+          role="group"
+          aria-label={item.label}
+          style={{ ...styles.flyoutMenu, ...flyoutPosition }}
+          onMouseEnter={handleMouseEnter}
+          onMouseLeave={handleMouseLeave}
+          onKeyDown={handleFlyoutKeyDown}
         >
           {/* Flyout Header */}
           <div style={styles.flyoutHeader}>{item.label}</div>
@@ -179,7 +249,8 @@ const SidebarDropdown = ({ item, isOpen, isDropdownOpen, onToggle, role, onNavig
               key={subItem.id}
               subItem={subItem}
               role={role}
-              onNavigate={() => setIsHovered(false)}
+              activePath={activePath}
+              onNavigate={() => { setIsHovered(false); closeFlyout(); }}
             />
           ))}
         </div>,
@@ -202,6 +273,10 @@ const styles = {
   }),
 
   dropdownToggle: (isOpen, isDropdownOpen, isHovered, isAnySubItemActive) => ({
+    border: 'none',
+    font: 'inherit',
+    textAlign: 'left',
+    cursor: 'pointer',
     display: 'flex',
     alignItems: 'center',
     padding: isOpen ? '0.5rem 0.75rem' : '0.375rem',

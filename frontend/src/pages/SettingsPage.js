@@ -4,6 +4,7 @@
 // ============================================
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'react-toastify';
 
@@ -735,19 +736,21 @@ function SettingsPage() {
           onCancel={cancelDelete}
         />
 
+        {/* These modals go in <body>: inside the blurred page card, position: fixed is relative to the card. */}
         {/* Create User Modal */}
-        {isCreating && (
+        {isCreating && createPortal(
           <CreateUserModal
             onClose={() => setIsCreating(false)}
             onCreate={handleCreateUser}
             schools={schools}
             roles={roles}
             isSubmitting={loading.submit}
-          />
+          />,
+          document.body
         )}
 
         {/* User Details Modal (View/Edit) */}
-        {isViewing && selectedUser && (
+        {isViewing && selectedUser && createPortal(
           <UserDetailsModal
             user={selectedUser}
             isEditing={isEditing}
@@ -758,11 +761,12 @@ function SettingsPage() {
             schools={schools}
             roles={roles}
             isSubmitting={loading.submit}
-          />
+          />,
+          document.body
         )}
 
         {/* Assign Schools Modal */}
-        {isAssigningSchools && selectedUser && (
+        {isAssigningSchools && selectedUser && createPortal(
           <AssignSchoolsModal
             user={selectedUser}
             onClose={() => {
@@ -772,11 +776,12 @@ function SettingsPage() {
             onAssign={handleAssignSchoolsSubmit}
             schools={schools}
             isSubmitting={loading.action}
-          />
+          />,
+          document.body
         )}
 
         {/* Reset Password Modal */}
-        {isResettingPassword && selectedUser && (
+        {isResettingPassword && selectedUser && createPortal(
           <ResetPasswordModal
             user={selectedUser}
             onClose={() => {
@@ -785,7 +790,8 @@ function SettingsPage() {
             }}
             onReset={handleResetPasswordSubmit}
             isSubmitting={loading.action}
-          />
+          />,
+          document.body
         )}
       </div>
     </div>

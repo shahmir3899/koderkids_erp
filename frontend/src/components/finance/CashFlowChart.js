@@ -261,6 +261,7 @@ const styles = {
     minWidth: '200px',
   },
   select: {
+    maxWidth: '320px',
     padding: SPACING.sm,
     border: '1px solid rgba(255, 255, 255, 0.2)',
     borderRadius: BORDER_RADIUS.md,

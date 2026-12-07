@@ -5,6 +5,7 @@
  */
 
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import DatePicker from 'react-datepicker';
 import { format } from 'date-fns';
 import 'react-datepicker/dist/react-datepicker.css';
@@ -17,6 +18,7 @@ import {
   FONT_WEIGHTS,
   BORDER_RADIUS,
   TRANSITIONS,
+  Z_INDEX,
 } from '../../utils/designConstants';
 
 const formatCurrency = (value) => {
@@ -204,7 +206,7 @@ const FeeTableRow = ({
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
-      zIndex: 50,
+      zIndex: Z_INDEX.modal,
       padding: SPACING.md,
     },
     modalContent: {
@@ -261,7 +263,7 @@ const FeeTableRow = ({
     },
   };
 
-  const deleteModal = showDeleteConfirm && (
+  const deleteModal = showDeleteConfirm && createPortal(
     <div style={styles.modalOverlay}>
       <div style={styles.modalContent}>
         <h3 style={styles.modalTitle}>Delete Fee Record</h3>
@@ -278,7 +280,8 @@ const FeeTableRow = ({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 
   // ---- Mobile: stacked card instead of a cramped table row ----

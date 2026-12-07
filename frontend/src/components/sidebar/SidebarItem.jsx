@@ -4,9 +4,11 @@
 // Location: src/components/sidebar/SidebarItem.jsx
 
 import React, { useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import ReactDOM from 'react-dom';
+import { Link } from 'react-router-dom';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { COLORS, BORDER_RADIUS, TRANSITIONS, FONT_SIZES, Z_INDEX } from '../../utils/designConstants';
+import { resolveItemPath } from '../../config/menuConfig';
+import { BORDER_RADIUS, TRANSITIONS, FONT_SIZES, Z_INDEX } from '../../utils/designConstants';
 
 /**
  * SidebarItem Component
@@ -15,32 +17,40 @@ import { COLORS, BORDER_RADIUS, TRANSITIONS, FONT_SIZES, Z_INDEX } from '../../u
  * @param {object} item - Menu item configuration
  * @param {boolean} isOpen - Whether sidebar is expanded
  * @param {string} role - User's role
+ * @param {string} activePath - The one menu path that matches the current URL
  * @param {boolean} isNested - Whether this is a nested item in dropdown
  * @param {function} onNavigate - Callback when item is clicked (for mobile close)
  */
-const SidebarItem = ({ item, isOpen, role, isNested = false, onNavigate }) => {
-  const location = useLocation();
+const SidebarItem = ({ item, isOpen, role, activePath, isNested = false, onNavigate }) => {
   const [isHovered, setIsHovered] = useState(false);
 
-  // Resolve path (can be string or function)
-  const path = typeof item.path === 'function' ? item.path(role) : item.path;
+  // Where to draw the tooltip (collapsed sidebar only); null = hidden
+  const [tooltipPosition, setTooltipPosition] = useState(null);
 
-  // Check if this item is currently active
-  const isActive =
-    location.pathname === path ||
-    location.pathname.startsWith(path + '/') ||
-    location.pathname.includes(item.id);
+  const path = resolveItemPath(item, role);
+  const isActive = path === activePath;
+
+  const showTooltip = (e) => {
+    if (isOpen) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    setTooltipPosition({ top: rect.top + rect.height / 2, left: rect.right + 12 });
+  };
+  const hideTooltip = () => setTooltipPosition(null);
 
   return (
     <div
       style={styles.navItem(isOpen, isNested)}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      onMouseEnter={(e) => { setIsHovered(true); showTooltip(e); }}
+      onMouseLeave={() => { setIsHovered(false); hideTooltip(); }}
     >
       <Link
         to={path}
         style={styles.navLink(isOpen, isActive, isHovered, isNested)}
-        onClick={onNavigate}
+        onClick={() => { hideTooltip(); onNavigate?.(); }}
+        onFocus={showTooltip}
+        onBlur={hideTooltip}
+        aria-label={isOpen ? undefined : item.label}
+        aria-current={isActive ? 'page' : undefined}
       >
         {/* Icon */}
         <span style={styles.icon(isOpen)}>
@@ -49,10 +59,13 @@ const SidebarItem = ({ item, isOpen, role, isNested = false, onNavigate }) => {
 
         {/* Label (shown when expanded) */}
         {isOpen && <span style={styles.text(isNested)}>{item.label}</span>}
-
-        {/* Tooltip (shown when collapsed and hovered) */}
-        {!isOpen && isHovered && <div style={styles.tooltip}>{item.label}</div>}
       </Link>
+
+      {/* Tooltip (collapsed only). In a portal so the sidebar's overflow can't clip it. */}
+      {!isOpen && tooltipPosition && ReactDOM.createPortal(
+        <div aria-hidden="true" style={{ ...styles.tooltip, ...tooltipPosition }}>{item.label}</div>,
+        document.body
+      )}
     </div>
   );
 };
@@ -111,9 +124,7 @@ const styles = {
   }),
 
   tooltip: {
-    position: 'absolute',
-    left: '70px',
-    top: '50%',
+    position: 'fixed',
     transform: 'translateY(-50%)',
     background: 'rgba(0, 0, 0, 0.9)',
     color: 'white',

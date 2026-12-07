@@ -3,8 +3,8 @@
 // ============================================
 // Location: src/components/sidebar/Sidebar.jsx
 
-import React, { useState, useEffect } from 'react';
-import { COLORS, SIDEBAR, MIXINS, SHADOWS, Z_INDEX } from '../../utils/designConstants';
+import React, { useState, useEffect, useRef } from 'react';
+import { COLORS, SIDEBAR, Z_INDEX } from '../../utils/designConstants';
 import { useSidebar } from '../../hooks/useSidebar';
 import { useResponsive } from '../../hooks/useResponsive';
 import SidebarHeader from './SidebarHeader';
@@ -38,7 +38,7 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen, mobileSidebarVisible, setMobileS
     openDropdowns,
     toggleSidebar: internalToggle,
     toggleDropdown,
-  } = useSidebar(!isMobileOrTablet);
+  } = useSidebar();
 
   // Desktop: use props if provided, otherwise use internal state
   const isOpen = sidebarOpen !== undefined ? sidebarOpen : internalIsOpen;
@@ -104,6 +104,22 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen, mobileSidebarVisible, setMobileS
     }
   };
 
+  // Mobile drawer: move focus in when it opens; Escape closes it and returns focus to the hamburger
+  const drawerRef = useRef(null);
+  useEffect(() => {
+    if (!isMobileOrTablet || !mobileSidebarVisible) return undefined;
+
+    drawerRef.current?.querySelector('button')?.focus();
+
+    const handleKeyDown = (e) => {
+      if (e.key !== 'Escape') return;
+      setMobileSidebarVisible?.(false);
+      setTimeout(() => document.getElementById('mobile-menu-button')?.focus(), 0);
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isMobileOrTablet, mobileSidebarVisible, setMobileSidebarVisible]);
+
   // =============================================
   // MOBILE / TABLET: Overlay Drawer
   // =============================================
@@ -119,7 +135,7 @@ const Sidebar = ({ sidebarOpen, setSidebarOpen, mobileSidebarVisible, setMobileS
         )}
 
         {/* Slide-in drawer */}
-        <aside style={styles.mobileDrawer(mobileSidebarVisible)}>
+        <aside ref={drawerRef} style={styles.mobileDrawer(mobileSidebarVisible)}>
           <SidebarHeader
             isOpen={true}
             onToggle={closeMobileSidebar}
@@ -228,19 +244,19 @@ const styles = {
     position: 'fixed',
     left: 0,
     top: 0,
-    height: '100vh',
+    bottom: 0, // not 100vh: that runs under the phone browser's toolbar
     width: SIDEBAR.mobileWidth,
+    // Hidden drawer must not be focusable; wait for the slide-out before hiding
+    visibility: visible ? 'visible' : 'hidden',
     transform: visible ? 'translateX(0)' : 'translateX(-100%)',
-    transition: `transform ${SIDEBAR.transitionDuration} ${SIDEBAR.transitionEasing}`,
+    transition: `transform ${SIDEBAR.transitionDuration} ${SIDEBAR.transitionEasing}, visibility 0s linear ${visible ? '0s' : SIDEBAR.transitionDuration}`,
     zIndex: Z_INDEX.mobileSidebar,
     display: 'flex',
     flexDirection: 'column',
     overflow: 'hidden',
 
-    // Same glassmorphic styling as desktop
-    background: 'rgba(255, 255, 255, 0.08)',
-    backdropFilter: 'blur(30px) saturate(180%)',
-    WebkitBackdropFilter: 'blur(30px) saturate(180%)',
+    // Nearly solid, so the page behind doesn't show through the links
+    background: 'linear-gradient(160deg, rgba(79, 70, 200, 0.98) 0%, rgba(109, 72, 200, 0.98) 50%, rgba(30, 84, 148, 0.98) 100%)',
     border: 'none',
     borderRight: '1px solid rgba(255, 255, 255, 0.18)',
     boxShadow: '4px 0 24px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(255, 255, 255, 0.1) inset',

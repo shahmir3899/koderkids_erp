@@ -60,6 +60,7 @@ function PasswordResetRequestPage() {
 
   // Inline keyframes
   const globalStyles = `
+    #email::placeholder { color: rgba(255, 255, 255, 0.75); opacity: 1; }
     @keyframes fadeIn {
       from { opacity: 0; transform: translateY(20px); }
       to { opacity: 1; transform: translateY(0); }
@@ -210,7 +211,7 @@ function PasswordResetRequestPage() {
             fontSize: FONT_SIZES['2xl'],
             lineHeight: "130%",
             letterSpacing: "0.2px",
-            color: COLORS.text.primary,
+            color: COLORS.text.white,
             marginBottom: SPACING.md
           }}>
             Reset Password
@@ -218,7 +219,7 @@ function PasswordResetRequestPage() {
 
           <p style={{
             fontSize: FONT_SIZES.md,
-            color: COLORS.text.secondary,
+            color: COLORS.text.whiteMedium,
             marginBottom: SPACING.xl
           }}>
             {emailSent 
@@ -232,7 +233,7 @@ function PasswordResetRequestPage() {
               {message && (
                 <p style={{
                   marginBottom: SPACING.md,
-                  color: message.includes('⚠️') ? COLORS.status.danger : COLORS.status.success,
+                  color: message.includes('⚠️') ? '#FECACA' : '#A7F3D0',
                   fontSize: FONT_SIZES.sm
                 }}>
                   {message}
@@ -300,7 +301,7 @@ function PasswordResetRequestPage() {
                   display: "inline-flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  color: "#6E6CDF",
+                  color: COLORS.text.white,
                   fontSize: FONT_SIZES.md,
                   fontWeight: FONT_WEIGHTS.semibold,
                   textDecoration: "none",
@@ -317,7 +318,7 @@ function PasswordResetRequestPage() {
               <div style={successBoxStyles}>
                 <p style={{
                   margin: 0,
-                  color: "#065F46",
+                  color: COLORS.text.white,
                   fontSize: FONT_SIZES.md,
                   fontWeight: FONT_WEIGHTS.medium
                 }}>
@@ -325,13 +326,13 @@ function PasswordResetRequestPage() {
                 </p>
               </div>
 
-              <p style={{ fontSize: FONT_SIZES.sm, color: COLORS.text.primary, marginBottom: SPACING.md }}>
+              <p style={{ fontSize: FONT_SIZES.sm, color: COLORS.text.white, marginBottom: SPACING.md }}>
                 We've sent a password reset link to:
               </p>
               <p style={{
                 fontSize: FONT_SIZES.md,
                 fontWeight: FONT_WEIGHTS.semibold,
-                color: "#6E6CDF",
+                color: COLORS.text.white,
                 marginBottom: SPACING.lg,
                 wordBreak: "break-all"
               }}>
@@ -342,7 +343,7 @@ function PasswordResetRequestPage() {
                 <p style={{
                   fontSize: FONT_SIZES.sm,
                   fontWeight: FONT_WEIGHTS.semibold,
-                  color: COLORS.text.primary,
+                  color: COLORS.text.white,
                   marginBottom: SPACING.sm
                 }}>
                   📋 Next Steps:
@@ -350,7 +351,7 @@ function PasswordResetRequestPage() {
                 <ol style={{
                   margin: 0,
                   paddingLeft: "20px",
-                  color: COLORS.text.secondary,
+                  color: COLORS.text.whiteMedium,
                   fontSize: FONT_SIZES.sm,
                   lineHeight: "1.8"
                 }}>
@@ -363,7 +364,7 @@ function PasswordResetRequestPage() {
 
               <p style={{
                 fontSize: FONT_SIZES.xs,
-                color: COLORS.status.warning,
+                color: COLORS.status.warningDarker,
                 backgroundColor: "#FEF3C7",
                 padding: SPACING.md,
                 borderRadius: BORDER_RADIUS.md,
@@ -380,17 +381,17 @@ function PasswordResetRequestPage() {
                 }}
                 style={{
                   ...buttonStyles,
-                  background: COLORS.background.light,
-                  color: COLORS.text.primary,
+                  background: COLORS.background.whiteStrong,
+                  color: COLORS.text.white,
                   marginBottom: SPACING.sm
                 }}
                 onMouseEnter={(e) => {
                   e.currentTarget.style.transform = "scale(1.05)";
-                  e.currentTarget.style.background = COLORS.border.default;
+                  e.currentTarget.style.background = COLORS.border.whiteStrong;
                 }}
                 onMouseLeave={(e) => {
                   e.currentTarget.style.transform = "scale(1)";
-                  e.currentTarget.style.background = COLORS.background.light;
+                  e.currentTarget.style.background = COLORS.background.whiteStrong;
                 }}
               >
                 📧 Send Another Email
@@ -402,7 +403,7 @@ function PasswordResetRequestPage() {
                   display: "inline-flex",
                   alignItems: "center",
                   justifyContent: "center",
-                  color: "#6E6CDF",
+                  color: COLORS.text.white,
                   fontSize: FONT_SIZES.md,
                   fontWeight: FONT_WEIGHTS.semibold,
                   textDecoration: "none",

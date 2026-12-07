@@ -497,6 +497,7 @@ function AdminDashboard() {
       color: COLORS.text.white,
     },
     monthSelectInput: {
+    maxWidth: '320px',
       width: '100%',
       padding: SPACING.md,
       ...MIXINS.glassmorphicSubtle,
