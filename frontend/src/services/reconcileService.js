@@ -78,7 +78,22 @@ export const adjustReconciliation = (id, expectedDifference) =>
 export const completeReconciliation = (id) =>
   call(() => client.post(`/api/ai/reconcile/${id}/complete/`, {}, { headers: authHeaders() }), 'Could not finish');
 
+// Skip every row dated before the last entry already in the books.
+export const skipEarlierRows = (id) =>
+  call(() => client.post(`/api/ai/reconcile/${id}/skip-earlier/`, {}, { headers: authHeaders() }), 'Could not skip those rows');
+
+// The books' balance for the session's account at the end of a day.
+export const getBooksBalanceAt = (id, date) =>
+  call(() => client.get(`/api/ai/reconcile/${id}/balance-at/`, { params: { date }, headers: authHeaders() }),
+    'Could not read the balance in your books');
+
+export const discardReconciliation = (id) =>
+  call(() => client.delete(`/api/ai/reconcile/${id}/`, { headers: authHeaders() }), 'Could not discard');
+
 const reconcileService = {
+  discardReconciliation,
+  skipEarlierRows,
+  getBooksBalanceAt,
   getStatementColumns,
   startReconciliation,
   getOpenReconciliation,

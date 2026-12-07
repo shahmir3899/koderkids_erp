@@ -109,6 +109,11 @@ def preview(grid: List[List[Any]], rows: int = 6) -> Dict[str, Any]:
             or any(_text(r[c['index']]) for r in body if c['index'] < len(r))]
     sample = [[_text(r[c['index']]) if c['index'] < len(r) else '' for c in used]
               for r in body if any(_text(x) for x in r)][:rows]
+    # Distinct values of text-like columns, so the user can map e.g. Voucher Type values to types.
+    for c in used:
+        values = {_text(r[c['index']]) for r in body if c['index'] < len(r)} - {''}
+        if 0 < len(values) <= 15 and all(parse_amount(v) is None and parse_date(v) is None for v in values):
+            c['values'] = sorted(values)
     return {
         'header_row': header_row,
         'columns': used,
@@ -162,8 +167,15 @@ def parse_mapped(grid: List[List[Any]], mapping: Dict[str, Any]) -> Dict[str, An
     desc_cols = [int(c) for c in (mapping.get('description') or []) if c not in (None, '')]
     balance_col = _col(mapping, 'balance', required=False)
     names = [_text(c) for c in grid[header_row]] if header_row < len(grid) else []
-    type_col = _find(names, r'\btype\b')
-    account_col = _find(names, r'\baccount\b', r'\b(number|no|iban)\b')
+    # How each row's type is decided is the user's choice, never assumed:
+    #   'column'    a column of the file, each of its values mapped by the user
+    #   'direction' money in = Income, money out = Expense
+    #   'ask'       no type; the user picks it on every row
+    type_mode = mapping.get('type_mode')
+    if type_mode not in ('column', 'direction', 'ask'):
+        raise MappingError('Choose how the type of each row (Income, Expense, Transfer) is decided.')
+    type_col = _col(mapping, 'type_column') if type_mode == 'column' else None
+    type_values = mapping.get('type_values') or {}
     body = grid[header_row + 1:]
     notes = []
 
@@ -207,7 +219,7 @@ def parse_mapped(grid: List[List[Any]], mapping: Dict[str, Any]) -> Dict[str, An
         desc = ' - '.join(t for t in (_text(_cell(r, c)) for c in desc_cols) if t and t.lower() != 'no category')
         std.append([_cell(r, date_col), desc, into, out, _cell(r, balance_col)])
         key = (parse_date(_cell(r, date_col)), into or ZERO, out or ZERO)
-        hints.setdefault(key, []).append((_text(_cell(r, type_col)), _text(_cell(r, account_col))))
+        hints.setdefault(key, []).append(_text(_cell(r, type_col)))
 
     parsed = parse_table(std)
     txns = parsed['transactions']
@@ -221,8 +233,15 @@ def parse_mapped(grid: List[List[Any]], mapping: Dict[str, Any]) -> Dict[str, An
     for t in txns:
         t['columns_chosen'] = True
         found = hints.get((t['date'], t['deposit'] or ZERO, t['withdrawal'] or ZERO))
-        if found:
-            t['type_hint'], t['account_hint'] = found.pop(0)
+        value = found.pop(0) if found else ''
+        if type_mode == 'direction':
+            t['type_rule'] = {'type': 'Income' if t['deposit'] else 'Expense'}
+        elif type_mode == 'column':
+            rule = type_values.get(value) or {}
+            t['type_rule'] = {'type': rule.get('type') or None, 'counter_account_id': rule.get('counter_account_id'),
+                              'source': value}
+        else:
+            t['type_rule'] = {'type': None}
         if layout == 'signed' and balance_col is None:
             t['direction_from_sign'] = True
     return {

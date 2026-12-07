@@ -148,6 +148,15 @@ class ReconcileDetailView(_AdminView):
     def get(self, request, pk):
         return Response(rec.serialize_session(self._session(pk)))
 
+    def delete(self, request, pk):
+        """Discard an unfinished reconciliation. Entries already approved stay in the books."""
+        session = self._session(pk)
+        if session.status != 'open':
+            return Response({'error': 'Only an unfinished reconciliation can be discarded.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        session.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class ReconcileLineActionView(_AdminView):
     """POST /api/ai/reconcile/<id>/lines/<line_id>/<action>/  action = approve | skip | reopen"""
@@ -157,8 +166,12 @@ class ReconcileLineActionView(_AdminView):
         session = self._session(pk)
 
         def go():
+            body = request.data if isinstance(request.data, dict) else {}
             if action == 'approve':
-                rec.approve_line(session, line_id, request.data if isinstance(request.data, dict) else {})
+                rec.approve_line(session, line_id, body)
+                if body.get('apply_to_similar') is True:
+                    bulk = rec.approve_similar(session, line_id, body)
+                    return Response({**rec.serialize_session(self._session(pk)), 'bulk_approved': bulk})
             elif action == 'skip':
                 rec.skip_line(session, line_id)
             elif action == 'reopen':
@@ -167,6 +180,33 @@ class ReconcileLineActionView(_AdminView):
                 return Response({'error': 'Unknown action.'}, status=status.HTTP_400_BAD_REQUEST)
             return Response(rec.serialize_session(self._session(pk)))
         return self._run(go)
+
+
+class ReconcileSkipEarlierView(_AdminView):
+    """POST /api/ai/reconcile/<id>/skip-earlier/  -> skip all rows from before the sync point."""
+    parser_classes = [JSONParser]
+
+    def post(self, request, pk):
+        session = self._session(pk)
+
+        def go():
+            skipped = rec.skip_earlier(session)
+            return Response({**rec.serialize_session(self._session(pk)), 'skipped_earlier': skipped})
+        return self._run(go)
+
+
+class ReconcileBalanceAtView(_AdminView):
+    """GET /api/ai/reconcile/<id>/balance-at/?date=YYYY-MM-DD -> the books' balance at the end of that day."""
+
+    def get(self, request, pk):
+        session = self._session(pk)
+        from datetime import date as _date
+        try:
+            day = _date.fromisoformat(request.query_params.get('date', ''))
+        except ValueError:
+            return Response({'error': 'Give a date as YYYY-MM-DD.'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({'date': day.isoformat(),
+                         'books_balance': float(rec.system_balance_as_of(session.account, day))})
 
 
 class ReconcileAdjustView(_AdminView):

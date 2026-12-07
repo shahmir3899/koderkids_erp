@@ -54,8 +54,7 @@ def _statement_rows(parsed: Dict[str, Any]) -> List[Dict[str, Any]]:
             'date_range': t.get('date_range'),
             'amount_from_balance': t.get('amount_from_balance', False),
             'direction_from_sign': t.get('direction_from_sign', False),
-            'type_hint': t.get('type_hint') or '',
-            'account_hint': t.get('account_hint') or '',
+            'type_rule': t.get('type_rule'),
         }
         for t in parsed.get('transactions', [])
     ]
@@ -93,11 +92,16 @@ def start_session(user, account: Account, parsed: Dict[str, Any], file_name: str
 
     categories = system_categories()
     lines = []
+    seen = {}
     for i, row in enumerate(rows):
         bucket, entry = by_index.get(i, ('matched', None))
+        key = (row['date'], row['deposit'], row['withdrawal'], ' '.join((row['description'] or '').lower().split()))
+        first = seen.setdefault(key, i)
         suggestion = {}
         if entry:
             suggestion = dict(entry.get('suggestion') or {})
+            if first != i:
+                suggestion['duplicate_of'] = first + 1
             # Only suggest a category that exists in the system's category list.
             suggestion['category'] = _system_spelling(suggestion.get('category'), suggestion.get('type'), categories)
             suggestion['review'] = review_flags(row, bucket, suggestion)
@@ -134,6 +138,23 @@ def review_flags(row: Dict[str, Any], bucket: str, suggestion: Dict[str, Any]) -
                                                  'from the row above. Confirm it.'})
     if suggestion.get('type') != 'Transfer' and not suggestion.get('category'):
         flags.append({'field': 'category', 'reason': 'No past entry looks like this one. Choose a category.'})
+    if bucket != 'unreadable' and 'type' in suggestion and not suggestion.get('type'):
+        flags.append({'field': 'type', 'reason': suggestion.get('type_conflict')
+                      or 'Choose whether this is Income, Expense or a Transfer.'})
+    near = suggestion.get('possible_match')
+    if near:
+        money = f'PKR {near["amount"]:,.2f}'
+        if near['reason'] == 'flipped':
+            text = (f'Your books have {money} on {near["date"]} recorded as money {near["direction"]}, but the '
+                    f'statement shows it the other way. It may be entered the wrong way round: fix that entry '
+                    f'in the ledger and skip this row, instead of adding it again.')
+        else:
+            text = (f'Your books have {money} recorded on {near["date"]} ("{near["notes"]}"). If it is this '
+                    f'payment with a different date, skip this row instead of adding it again.')
+        flags.append({'field': 'match', 'reason': text})
+    if suggestion.get('duplicate_of'):
+        flags.append({'field': 'duplicate', 'reason': f'Row {suggestion["duplicate_of"]} of this file has the same '
+                      'date, amount and description. The file may list it twice; skip it if so.'})
     if suggestion.get('type') == 'Transfer' and not suggestion.get('counter_account_id'):
         named = suggestion.get('file_account_name')
         flags.append({'field': 'counter_account', 'reason': (
@@ -430,6 +451,44 @@ def reopen_line(session: ReconciliationSession, line_id: int) -> ReconciliationL
     line.status = 'pending'
     line.save(update_fields=['status'])
     return line
+
+
+@db_transaction.atomic
+def skip_earlier(session: ReconciliationSession) -> int:
+    """Skip every pending row dated before the sync point (the 'earlier' bucket). Returns how many."""
+    _require_open(session)
+    return session.lines.filter(status='pending', bucket='earlier').update(status='skipped')
+
+
+SIMILAR_BULK = 0.8
+# Rows with these open questions are never approved in bulk; the user looks at each one.
+BULK_BLOCKERS = {'amount', 'date', 'duplicate', 'match', 'type'}
+
+
+def approve_similar(session: ReconciliationSession, approved_id: int, edits: Dict[str, Any]) -> int:
+    """
+    After a row is approved, approve the pending rows that look like it (same money
+    direction, very similar description) with the same type, category, school and other
+    account. Each keeps its own date, amount and description. Returns how many.
+    """
+    approved = session.lines.get(pk=approved_id)
+    if approved.status != 'approved':
+        return 0
+    direction = _line_direction(approved)
+    keep = {k: edits[k] for k in ('transaction_type', 'category', 'school_id', 'counter_account_id') if k in edits}
+    count = 0
+    for other in session.lines.filter(status='pending', bucket__in=('new', 'earlier')).exclude(pk=approved.pk):
+        flags = {f.get('field') for f in (other.suggestion or {}).get('review') or []}
+        if flags & BULK_BLOCKERS or _line_direction(other) != direction:
+            continue
+        if _similarity(approved.description, other.description) < SIMILAR_BULK:
+            continue
+        try:
+            approve_line(session, other.pk, {**keep, 'notes': other.description})
+            count += 1
+        except ReconciliationError:
+            continue   # e.g. a category that does not fit: leave it for the user
+    return count
 
 
 def _require_open(session: ReconciliationSession) -> None:

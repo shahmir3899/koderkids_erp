@@ -18,6 +18,8 @@ from .views import (
 )
 from .reconcile_views import (
     ReconcileStartView,
+    ReconcileSkipEarlierView,
+    ReconcileBalanceAtView,
     ReconcileColumnsView,
     ReconcileOpenView,
     ReconcileDetailView,
@@ -54,6 +56,8 @@ urlpatterns = [
     path('reconcile/<int:pk>/', ReconcileDetailView.as_view(), name='reconcile-detail'),
     path('reconcile/<int:pk>/lines/<int:line_id>/<str:action>/', ReconcileLineActionView.as_view(),
          name='reconcile-line-action'),
+    path('reconcile/<int:pk>/skip-earlier/', ReconcileSkipEarlierView.as_view(), name='reconcile-skip-earlier'),
+    path('reconcile/<int:pk>/balance-at/', ReconcileBalanceAtView.as_view(), name='reconcile-balance-at'),
     path('reconcile/<int:pk>/adjust/', ReconcileAdjustView.as_view(), name='reconcile-adjust'),
     path('reconcile/<int:pk>/complete/', ReconcileCompleteView.as_view(), name='reconcile-complete'),
 ]

@@ -3,6 +3,7 @@ Tests for the guided reconciliation flow. Run against a throwaway database only:
     python manage.py test ai.tests_reconciliation --settings=<settings with sqlite>
 """
 
+import json
 from datetime import date
 from decimal import Decimal
 
@@ -386,28 +387,30 @@ class TransferReconciliationTests(TestCase):
         self.assertEqual(self.bank.current_balance, D('13500'))
         self.assertEqual(self.cash.current_balance, D('500'))
 
-    def test_file_marked_transfers_suggest_the_named_account(self):
-        data = self._start(SIGNED_EXPORT).data
-        cash_row = self._line(data, 'bykea')
-        self.assertEqual((cash_row['suggestion']['type'], cash_row['suggestion']['counter_account_id']),
-                         ('Transfer', self.cash.id))
-        # "Petty Wallet" is not one of our accounts: ask once, then reuse the answer.
-        kits = self._line(data, 'kits')
-        self.assertEqual(kits['suggestion']['type'], 'Transfer')
-        self.assertIn('counter_account', [f['field'] for f in kits['suggestion']['review']])
-        self.assertIn('Petty Wallet', ' '.join(f['reason'] for f in kits['suggestion']['review']))
-        res = self._act(data['id'], kits['id'], 'approve', {'counter_account_id': self.cash.id})
-        self.assertEqual(res.status_code, 200, res.data)
-        for desc in ('top up', 'cake'):
-            other = self._line(res.data, desc)['suggestion']
-            self.assertEqual((other['type'], other['counter_account_id']), ('Transfer', self.cash.id))
-            self.assertNotIn('counter_account', [f['field'] for f in other['review']])
-        # Money in ("top up", a negative amount) comes from the other account.
-        top = self._line(res.data, 'top up')
-        res = self._act(data['id'], top['id'], 'approve', {})
-        self.assertEqual(res.status_code, 200, res.data)
-        txn = Transaction.objects.get(pk=self._line(res.data, 'top up')['transaction_id'])
-        self.assertEqual((txn.from_account, txn.to_account, txn.amount), (self.cash, self.bank, D('4000')))
+    def _start_mapped(self, type_values, type_mode='column'):
+        mapping = {'header_row': 0, 'layout': 'signed', 'date': 1, 'description': [3], 'amount': 2,
+                   'balance': None, 'positive': 'out', 'type_mode': type_mode, 'type_column': 0,
+                   'type_values': type_values}
+        upload = SimpleUploadedFile('ledger.csv', SIGNED_EXPORT.encode(), content_type='text/csv')
+        return self.client.post('/api/ai/reconcile/start/', {'file': upload, 'account_id': self.bank.id,
+                                                             'mapping': json.dumps(mapping)}, format='multipart').data
+
+    def test_transfer_type_comes_only_from_the_users_rule(self):
+        data = self._start_mapped({'Transfer': {'type': 'Transfer', 'counter_account_id': self.cash.id}})
+        kits = self._line(data, 'kits')['suggestion']
+        self.assertEqual((kits['type'], kits['counter_account_id']), ('Transfer', self.cash.id))
+        # Mapped as "Ask me": no type is assumed, the row asks for one.
+        data = self._start_mapped({})
+        kits = self._line(data, 'kits')['suggestion']
+        self.assertIsNone(kits['type'])
+        self.assertIn('type', [f['field'] for f in kits['review']])
+
+    def test_income_rule_on_money_out_asks_instead(self):
+        data = self._start_mapped({'Transfer': {'type': 'Income'}})
+        kits = self._line(data, 'kits')['suggestion']   # 1500 out
+        self.assertIsNone(kits['type'])
+        self.assertIn('money went out', ' '.join(f['reason'] for f in kits['review']))
+        self.assertEqual(self._line(data, 'top up')['suggestion']['type'], 'Income')
 
     def test_approved_transfer_is_learned_for_similar_rows(self):
         statement = STATEMENT + "07/03/2025,Sent to Cash Box,,800.00,10400.00\n"
@@ -451,3 +454,81 @@ class LoanReconciliationTests(TestCase):
         self.assertEqual(res.status_code, 200, res.data)
         txn = Transaction.objects.get(pk=self._line(res.data, 'Rent')['transaction_id'])
         self.assertEqual((txn.from_account, txn.to_account), (self.bank, lender))
+
+
+class DiscardReconciliationTests(TestCase):
+    setUp = ReconciliationFlowTests.setUp
+    _start = ReconciliationFlowTests._start
+    _line = ReconciliationFlowTests._line
+    _act = ReconciliationFlowTests._act
+
+    def test_discard_removes_session_but_keeps_approved_entries(self):
+        data = self._start().data
+        line = self._line(data, 'Rent')
+        res = self._act(data['id'], line['id'], 'approve', {'category': 'Rent'})
+        txn_id = self._line(res.data, 'Rent')['transaction_id']
+        res = self.client.delete(f'/api/ai/reconcile/{data["id"]}/')
+        self.assertEqual(res.status_code, 204)
+        self.assertEqual(self.client.get('/api/ai/reconcile/open/', {'account_id': self.bank.id}).status_code, 204)
+        self.assertTrue(Transaction.objects.filter(pk=txn_id).exists())
+
+
+
+class LooseMatchTests(TestCase):
+    setUp = ReconciliationFlowTests.setUp
+    _start = ReconciliationFlowTests._start
+    _line = ReconciliationFlowTests._line
+
+    def test_entry_recorded_the_wrong_way_round_is_pointed_out(self):
+        # Books have Rent (3000) as money IN by mistake; the statement shows it going out.
+        Transaction.objects.create(date=date(2025, 3, 4), transaction_type='Income', amount=D('3000'),
+                                   category='Fee', to_account=self.bank, notes='Rent entered wrongly')
+        line = self._line(self._start().data, 'Rent')
+        self.assertEqual(line['suggestion']['possible_match']['reason'], 'flipped')
+        self.assertIn('wrong way round', ' '.join(f['reason'] for f in line['suggestion']['review']))
+
+    def test_rows_listed_twice_are_flagged(self):
+        data = self._start(STATEMENT + "06/03/2025,Fee Omar,700.00,,11900.00\n").data
+        first, second = [l for l in data['lines'] if l['description'] == 'Fee Omar']
+        self.assertNotIn('duplicate_of', first['suggestion'])
+        self.assertEqual(second['suggestion']['duplicate_of'], first['index'] + 1)
+
+
+
+class RoundTwoTests(TestCase):
+    setUp = ReconciliationFlowTests.setUp
+    _start = ReconciliationFlowTests._start
+    _line = ReconciliationFlowTests._line
+    _act = ReconciliationFlowTests._act
+
+    def test_skip_all_rows_before_the_sync_point(self):
+        statement = "Date,Description,Amount Received,Amount Deducted,Net Balance\n" \
+                    "28/02/2025,Old row,,100.00,9900.00\n" + STATEMENT.split("\n", 1)[1]
+        data = self._start(statement).data
+        self.assertEqual(self._line(data, 'Old row')['bucket'], 'earlier')
+        res = self.client.post(f'/api/ai/reconcile/{data["id"]}/skip-earlier/', {}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['skipped_earlier'], 1)
+        self.assertEqual(self._line(res.data, 'Old row')['status'], 'skipped')
+        self.assertEqual(self._line(res.data, 'Rent')['status'], 'pending')
+
+    def test_approve_similar_rows_the_same_way(self):
+        statement = STATEMENT + "07/03/2025,Rent,,3000.00,8200.00\n" + "08/03/2025,Rent,,3000.00,5200.00\n"
+        data = self._start(statement).data
+        first = [l for l in data['lines'] if l['description'] == 'Rent'][0]
+        res = self._act(data['id'], first['id'], 'approve', {'transaction_type': 'Expense', 'category': 'Rent',
+                                                              'apply_to_similar': True})
+        self.assertEqual(res.status_code, 200, res.data)
+        # Both later Rent rows (different dates) are approved the same way.
+        self.assertEqual(res.data['bulk_approved'], 2)
+        rents = [l for l in res.data['lines'] if l['description'] == 'Rent']
+        self.assertTrue(all(l['status'] == 'approved' for l in rents))
+        self.assertEqual(Transaction.objects.filter(category='Rent', amount=D('3000')).count(), 3)
+        # Dissimilar rows are left alone.
+        self.assertEqual(self._line(res.data, 'Fee Omar')['status'], 'pending')
+
+    def test_books_balance_at_a_date(self):
+        data = self._start().data
+        res = self.client.get(f'/api/ai/reconcile/{data["id"]}/balance-at/', {'date': '2025-03-02'})
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['books_balance'], 13000.0)   # 10000 + 5000 - 2000

@@ -6,12 +6,18 @@ import * as service from '../../services/reconcileService';
 jest.mock('react-toastify', () => ({ toast: { success: jest.fn(), warn: jest.fn() } }));
 jest.mock('../../services/reconcileService', () => ({
   getStatementColumns: jest.fn(),
+  skipEarlierRows: jest.fn(),
+  getBooksBalanceAt: jest.fn(() => Promise.resolve({ ok: true, data: { date: '2026-03-02', books_balance: 14100 } })),
   startReconciliation: jest.fn(),
   getOpenReconciliation: jest.fn(),
   reconcileLineAction: jest.fn(),
   adjustReconciliation: jest.fn(),
   completeReconciliation: jest.fn(),
 }));
+
+beforeEach(() => {
+  service.getBooksBalanceAt.mockResolvedValue({ ok: true, data: { date: '2026-03-02', books_balance: 14100 } });
+});
 
 const line = (over) => ({
   id: 1, index: 0, date: '2026-03-02', description: 'Smudged row', deposit: 0, withdrawal: 0, balance: 14100,
@@ -168,14 +174,15 @@ test('a spreadsheet asks which columns to use and sends that mapping', async () 
   service.getOpenReconciliation.mockResolvedValue({ ok: true, data: null });
   service.getStatementColumns.mockResolvedValue({ ok: true, data: {
     header_row: 0, row_count: 2,
-    columns: [{ index: 0, name: 'Voucher Type' }, { index: 1, name: 'Voucher Date' }, { index: 2, name: 'Voucher Amount' },
+    columns: [{ index: 0, name: 'Voucher Type', values: ['Transfer'] }, { index: 1, name: 'Voucher Date' }, { index: 2, name: 'Voucher Amount' },
       { index: 3, name: 'Description' }, { index: 4, name: 'Balance' }],
     sample: [['Transfer', '23/09/2024', '500', 'sim', '500']],
     guess: { layout: 'signed', date: 1, description: [3], amount: 2, balance: 4, positive: 'auto' },
   } });
   service.startReconciliation.mockResolvedValue({ ok: true, data: session([line({ bucket: 'new', deposit: 500,
     suggestion: { type: 'Income', review: [] } })]) });
-  const { container } = render(<ReconciliationWizard accounts={[{ id: 3, account_name: 'Bank Islami' }]} />);
+  const { container } = render(<ReconciliationWizard accounts={[{ id: 3, account_name: 'Bank Islami' },
+    { id: 5, account_name: 'Koder Kids' }]} />);
   fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '3' } });
   const file = new File(['x'], 'ledger.xlsx');
   fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [file] } });
@@ -190,9 +197,37 @@ test('a spreadsheet asks which columns to use and sends that mapping', async () 
 
   fireEvent.click(screen.getByRole('button', { name: /2 columns/ }));
   fireEvent.change(screen.getByLabelText('A positive amount means'), { target: { value: 'in' } });
+
+  // The type rule must be chosen; nothing is assumed.
+  fireEvent.click(screen.getByText('Read with these columns'));
+  expect(await screen.findByText('Choose how the type of each row is decided.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'From a column of the file' }));
+  fireEvent.change(screen.getByLabelText('Type column'), { target: { value: '0' } });
+  fireEvent.change(screen.getByLabelText('"Transfer" means'), { target: { value: 'Transfer' } });
+  fireEvent.click(screen.getByText('Read with these columns'));
+  expect(await screen.findByText('Choose the other account for "Transfer" transfers.')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('"Transfer" other account'), { target: { value: '5' } });
   fireEvent.click(screen.getByText('Read with these columns'));
   await screen.findByText(/Entry \d+ of \d+/);
   expect(service.startReconciliation).toHaveBeenCalledWith(file, '3', {
     header_row: 0, layout: 'signed', date: 1, description: [3], balance: 4, amount: 2, positive: 'in',
+    type_mode: 'column', type_column: 0, type_values: { Transfer: { type: 'Transfer', counter_account_id: 5 } },
   });
+});
+
+test('approve can also apply to similar rows, and the books balance is shown', async () => {
+  await start([line({ description: 'Rent', withdrawal: 900, bucket: 'new', suggestion: { type: 'Expense', category: 'Rent', review: [] } })]);
+  expect(await screen.findByText(/agrees with the statement/)).toBeInTheDocument();
+  fireEvent.click(screen.getByLabelText(/Also approve rows with a very similar description/));
+  fireEvent.click(screen.getByText(/Approve/));
+  await waitFor(() => expect(service.reconcileLineAction).toHaveBeenCalled());
+  expect(service.reconcileLineAction.mock.calls[0][3]).toMatchObject({ apply_to_similar: true });
+});
+
+test('rows from before the sync point can all be skipped at once', async () => {
+  const earlier = line({ id: 4, description: 'Old', withdrawal: 50, bucket: 'earlier', suggestion: { type: 'Expense', category: 'Rent', review: [] } });
+  await start([earlier]);
+  service.skipEarlierRows.mockResolvedValue({ ok: true, data: { ...session([{ ...earlier, status: 'skipped' }]), skipped_earlier: 1 } });
+  fireEvent.click(screen.getByText('Skip all 1'));
+  await waitFor(() => expect(service.skipEarlierRows).toHaveBeenCalledWith(7));
 });

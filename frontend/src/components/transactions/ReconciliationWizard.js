@@ -15,6 +15,9 @@ import {
   reconcileLineAction,
   adjustReconciliation,
   completeReconciliation,
+  discardReconciliation,
+  skipEarlierRows,
+  getBooksBalanceAt,
 } from '../../services/reconcileService';
 
 const money = (n) =>
@@ -24,6 +27,10 @@ const TYPES_FOR = { in: ['Income', 'Transfer'], out: ['Expense', 'Transfer'] };
 // Statement rows the user decides on (unreadable rows are asked about, not dropped).
 const REVIEWABLE = ['new', 'earlier', 'unreadable'];
 const LOANS = ['Loan Received', 'Loan Paid'];
+const FLAG_LABELS = {
+  amount: 'Amount', date: 'Date', category: 'Category', school: 'School', description: 'Description',
+  type: 'Type', counter_account: 'Other account', match: 'Already in your books?', duplicate: 'Listed twice?',
+};
 const isSpreadsheet = (f) => /\.(xlsx|xls|csv)$/i.test(f?.name || '');
 
 const lineDirection = (l) => (l.deposit > 0 && !(l.withdrawal > 0) ? 'in' : l.withdrawal > 0 && !(l.deposit > 0) ? 'out' : '');
@@ -48,6 +55,8 @@ export const ReconciliationWizard = ({
   const [error, setError] = useState('');
   const [showSkipped, setShowSkipped] = useState(false);
   const [edit, setEdit] = useState({});
+  const [applySimilar, setApplySimilar] = useState(false); // approve look-alike rows the same way
+  const [booksBalance, setBooksBalance] = useState(null); // {date, books_balance} for the current row
   const [viewId, setViewId] = useState(null); // a line picked with Back/Next; null = next to review
   const [confirmText, setConfirmText] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -96,7 +105,8 @@ export const ReconciliationWizard = ({
     setEdit({
       direction,
       amount: lineAmount(current),
-      transaction_type: s.type || (direction === 'in' ? 'Income' : direction === 'out' ? 'Expense' : ''),
+      // A null type means the user asked to choose it on this row: preselect nothing.
+      transaction_type: 'type' in s && !s.type ? '' : s.type || (direction === 'in' ? 'Income' : direction === 'out' ? 'Expense' : ''),
       category: s.category || '',
       school: s.school_id ? String(s.school_id) : '',
       notes: current.description || '',
@@ -104,6 +114,20 @@ export const ReconciliationWizard = ({
       date: current.date || '',
     });
   }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Books vs statement: the books' balance at the end of the current row's day.
+  const approvedCount = session?.counts?.approved;
+  useEffect(() => {
+    setBooksBalance(null);
+    if (!session?.id || !current?.date) return;
+    let cancelled = false;
+    getBooksBalanceAt(session.id, current.date).then((res) => {
+      if (!cancelled && res.ok) setBooksBalance(res.data);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.id, current?.id, current?.date, approvedCount]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Offer to resume an unfinished reconciliation for the chosen account.
   useEffect(() => {
@@ -159,6 +183,7 @@ export const ReconciliationWizard = ({
       setBusy(false);
       if (!res.ok) return setError(res.error);
       setSession(res.data);
+      if (res.data.bulk_approved) toast.success(`Also approved ${res.data.bulk_approved} similar row(s)`);
       // After a decision move on to the next line to review; after "review again" stay on it.
       if (action !== 'reopen') setViewId(null);
       if (action === 'approve' && onRefresh) onRefresh();
@@ -204,8 +229,21 @@ export const ReconciliationWizard = ({
       ...(edit.transaction_type === 'Income'
         ? { school_id: edit.school === 'none' ? null : Number(edit.school) }
         : {}),
+      ...(applySimilar ? { apply_to_similar: true } : {}),
     });
-  }, [current, isPending, edit, categoryOptions, act]);
+  }, [current, isPending, edit, categoryOptions, act, applySimilar]);
+
+  const earlierPending = lines.filter((l) => l.bucket === 'earlier' && l.status === 'pending').length;
+  const handleSkipEarlier = async () => {
+    setBusy(true);
+    setError('');
+    const res = await skipEarlierRows(session.id);
+    setBusy(false);
+    if (!res.ok) return setError(res.error);
+    setSession(res.data);
+    setViewId(null);
+    toast.success(`Skipped ${res.data.skipped_earlier} row(s) from before the sync point`);
+  };
 
   // Money in/out decides which types fit; keep the type valid when it changes.
   const setDirection = (direction) => {
@@ -250,6 +288,19 @@ export const ReconciliationWizard = ({
     if (onRefresh) onRefresh();
   };
 
+  // Throw away the unfinished reconciliation; entries already approved stay in the books.
+  const handleDiscard = async () => {
+    if (!resumable) return;
+    if (!window.confirm('Discard this unfinished reconciliation? Entries you already approved stay in your books; '
+      + 'the rest of its review is lost.')) return;
+    setBusy(true);
+    const res = await discardReconciliation(resumable.id);
+    setBusy(false);
+    if (!res.ok) return setError(res.error);
+    setResumable(null);
+    toast.success('Unfinished reconciliation discarded');
+  };
+
   const handleFinish = async () => {
     setBusy(true);
     const res = await completeReconciliation(session.id);
@@ -285,6 +336,9 @@ export const ReconciliationWizard = ({
               <button type="button" style={styles.primary} onClick={() => setSession(resumable)}>
                 Resume
               </button>
+              <button type="button" style={styles.discard} disabled={busy} onClick={handleDiscard}>
+                Discard
+              </button>
             </div>
           </div>
         )}
@@ -316,6 +370,7 @@ export const ReconciliationWizard = ({
             onStart={readStatement}
             onGuess={() => readStatement(null)}
             onCancel={() => setColumns(null)}
+            accounts={accounts.filter((a) => String(a.id) !== String(accountId))}
           />
         ) : (
           <button type="button" style={styles.primary} disabled={!accountId || !file || busy} onClick={handleStart}>
@@ -363,6 +418,17 @@ export const ReconciliationWizard = ({
         <div style={styles.notice}>
           {session.parse_mismatches} statement row(s) do not follow the running balance. Check those amounts
           carefully; they may have been misread.
+        </div>
+      )}
+      {earlierPending > 0 && (
+        <div style={styles.notice}>
+          {earlierPending} row(s) are dated before the last entry already in your books, so they are probably
+          handled already.
+          <div style={{ marginTop: 8 }}>
+            <button type="button" style={styles.primary} disabled={busy} onClick={handleSkipEarlier}>
+              Skip all {earlierPending}
+            </button>
+          </div>
         </div>
       )}
       {error && <div style={styles.error}>{error}</div>}
@@ -426,7 +492,7 @@ export const ReconciliationWizard = ({
               <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
                 {Object.entries(flags).map(([field, reason]) => (
                   <li key={field}>
-                    <strong style={{ textTransform: 'capitalize' }}>{field}</strong>: {reason}
+                    <strong>{FLAG_LABELS[field] || field}</strong>: {reason}
                   </li>
                 ))}
               </ul>
@@ -478,6 +544,18 @@ export const ReconciliationWizard = ({
           {current.balance != null && (
             <p style={styles.hint}>Statement running balance after this row: {money(current.balance)}</p>
           )}
+          {current.balance != null && booksBalance && booksBalance.date === current.date && (() => {
+            const gap = Number(current.balance) - Number(booksBalance.books_balance);
+            const agree = Math.abs(gap) < 0.01;
+            return (
+              <p style={{ ...styles.hint, color: agree ? '#6EE7B7' : '#FCD34D' }}>
+                Your books at the end of {current.date}: {money(booksBalance.books_balance)}{' '}
+                {agree
+                  ? '✓ agrees with the statement'
+                  : `⚠ ${gap > 0 ? 'short' : 'over'} by ${money(gap)} (other rows on the same day can cause a temporary gap)`}
+              </p>
+            );
+          })()}
 
           <label style={styles.label}>
             Description
@@ -593,6 +671,10 @@ export const ReconciliationWizard = ({
             </p>
           )}
 
+          <label style={{ ...styles.hint, display: 'flex', gap: 6, alignItems: 'center', marginTop: 8 }}>
+            <input type="checkbox" checked={applySimilar} onChange={(e) => setApplySimilar(e.target.checked)} />
+            Also approve rows with a very similar description the same way (rows with open questions are left for you)
+          </label>
           <div style={styles.actions}>
             <button type="button" style={styles.approve} disabled={busy} onClick={approve}>
               ✓ Approve <kbd style={styles.kbd}>A</kbd>
@@ -718,6 +800,10 @@ const styles = {
   hint: { color: 'rgba(255,255,255,0.8)', fontSize: '0.85rem' },
   muted: { color: 'rgba(255,255,255,0.75)', fontSize: '0.85rem' },
   error: { margin: '10px 0', padding: 10, borderRadius: 8, background: '#7F1D1D', border: '1px solid #FCA5A5' },
+  discard: {
+    marginLeft: 8, padding: '10px 16px', borderRadius: 8, border: '1px solid #F87171', background: 'transparent',
+    color: '#FCA5A5', fontWeight: 700, cursor: 'pointer',
+  },
   notice: { margin: '10px 0', padding: 10, borderRadius: 8, background: 'rgba(251,191,36,0.2)', border: '1px solid #FBBF24' },
   success: { margin: '10px 0', padding: 10, borderRadius: 8, background: '#065F46', border: '1px solid #6EE7B7' },
   stickyBar: {

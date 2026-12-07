@@ -162,18 +162,22 @@ def suggest_type(row: Dict[str, Any], accounts: List[Dict[str, Any]], this_accou
     our accounts. ``accounts`` is [{id, name}].
     """
     direction = _direction(row)
-    if (row.get('type_hint') or '').strip().lower() == 'transfer':
-        # The file itself says this was a transfer; match its other account by name.
-        wanted = _words(row.get('account_hint') or '')
-        for acc in accounts:
-            name = _words(acc['name'])
-            if acc['id'] != this_account_id and wanted and name and (
-                    name == wanted or re.search(r'\b' + re.escape(wanted) + r'\b', name)
-                    or re.search(r'\b' + re.escape(name) + r'\b', wanted)):
-                return {'type': 'Transfer', 'counter_account_id': acc['id'], 'counter_account_name': acc['name'],
-                        'transfer_from_file': True}
-        return {'type': 'Transfer', 'counter_account_id': None, 'counter_account_name': None,
-                'transfer_from_file': True, 'file_account_name': row.get('account_hint') or ''}
+    if 'type_rule' in row and row['type_rule'] is not None:
+        # The user said how to decide the type (see column_mapping); never assume one.
+        rule = row['type_rule']
+        wanted = rule.get('type')
+        none = {'type': None, 'counter_account_id': None, 'counter_account_name': None}
+        if wanted in ('Income', 'Expense') and (wanted == 'Income') != (direction == 'in'):
+            return {**none, 'type_conflict': f'The file says {wanted} ("{rule.get("source") or wanted}"), '
+                                             f'but the money went {"in" if direction == "in" else "out"}. Choose the type.'}
+        if wanted == 'Transfer':
+            acc = next((a for a in accounts if a['id'] == rule.get('counter_account_id')
+                        and a['id'] != this_account_id), None)
+            return {'type': 'Transfer', 'counter_account_id': acc['id'] if acc else None,
+                    'counter_account_name': acc['name'] if acc else None}
+        if wanted in ('Income', 'Expense'):
+            return {'type': wanted, 'counter_account_id': None, 'counter_account_name': None}
+        return none
     text = _words(row['description'])
     for acc in accounts:
         name = _words(acc['name'])
@@ -188,6 +192,40 @@ def suggest_type(row: Dict[str, Any], accounts: List[Dict[str, Any]], this_accou
 # ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
+
+LOOSE_WINDOW_DAYS = 45
+
+
+def possible_match(row: Dict[str, Any], system: List[Dict[str, Any]], used: set) -> Optional[Dict[str, Any]]:
+    """
+    An entry in the books that is probably this row, entered differently: the same
+    amount recorded as money the other way round (within the normal date window),
+    or the same direction on a date up to LOOSE_WINDOW_DAYS away. Marks it used.
+    """
+    direction = _direction(row)
+    best = None
+    for yi, entry in enumerate(system):
+        if yi in used or abs(entry['amount'] - _amount(row)) > TOLERANCE:
+            continue
+        days = _date_gap(row, entry['date'])
+        flipped = entry['direction'] != direction
+        if (flipped and days <= DATE_WINDOW_DAYS) or (not flipped and days <= LOOSE_WINDOW_DAYS):
+            key = (flipped, days)   # prefer same direction, then closest date
+            if best is None or key < best[0]:
+                best = (key, yi, entry, flipped)
+    if not best:
+        return None
+    _key, yi, entry, flipped = best
+    used.add(yi)
+    return {
+        'transaction_id': entry.get('id'),
+        'date': entry['date'].isoformat() if entry.get('date') else None,
+        'amount': float(entry['amount']),
+        'direction': entry['direction'],
+        'notes': (entry.get('notes') or '')[:120],
+        'reason': 'flipped' if flipped else 'date',
+    }
+
 
 def analyse(statement: List[Dict[str, Any]], system: List[Dict[str, Any]],
             accounts: Optional[List[Dict[str, Any]]] = None,
@@ -207,6 +245,7 @@ def analyse(statement: List[Dict[str, Any]], system: List[Dict[str, Any]],
     history = system if history is None else history   # past entries to suggest categories from
     matched = match_rows(statement, system)
     anchor = find_anchor(statement, matched, len(system))
+    used_system = set(matched.values())
 
     new_entries, earlier, unreadable = [], [], []
     for si, row in enumerate(statement):
@@ -233,6 +272,9 @@ def analyse(statement: List[Dict[str, Any]], system: List[Dict[str, Any]],
                    if row.get('date_inferred') else {}),
             },
         }
+        near = possible_match(row, system, used_system)
+        if near:
+            entry['suggestion']['possible_match'] = near
         if anchor is None or si > anchor:
             new_entries.append(entry)
         else:
