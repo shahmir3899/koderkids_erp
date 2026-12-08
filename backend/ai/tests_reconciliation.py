@@ -1033,3 +1033,122 @@ class UndoBulkAdjustTests(TestCase):
         self.assertEqual(self._post(pk, 'complete').status_code, 200)
         notes = ReconciliationSession.objects.get(pk=pk).parse_notes
         self.assertTrue(notes[-1].startswith('Finished with a difference of PKR'))
+
+
+class LearningTests(TestCase):
+    _start = ReconciliationFlowTests._start
+    _line = ReconciliationFlowTests._line
+    _act = ReconciliationFlowTests._act
+
+    def setUp(self):
+        from finance.models import CategoryEntry
+        ReconciliationFlowTests.setUp(self)
+        for name, kind in (('Groceries', 'expense'), ('Loan Paid', 'expense'), ('Fee', 'income')):
+            CategoryEntry.objects.create(name=name, category_type=kind)
+
+    HEAD = "Date,Description,Amount Received,Amount Deducted,Net Balance\n"
+    FIRST = HEAD + "10/04/2025,POS 4411 Al Madina # 8812345,,900.00,13100.00\n"
+    NEXT = HEAD + "10/05/2025,POS 4411 Al Madina # 9954321,,750.00,12350.00\n"
+
+    def _learned(self, account=None):
+        return self.client.get('/api/ai/reconcile/learned/', {'account': (account or self.bank).id}).data
+
+    def _teach(self, statement=None, **edits):
+        """Enter one row, with a description of the user's own so past entries cannot explain the suggestion."""
+        data = self._start(statement or self.FIRST).data
+        res = self._act(data['id'], data['lines'][0]['id'], 'approve', {'notes': 'zz', **edits})
+        self.assertEqual(res.status_code, 200, res.data)
+        return data['id']
+
+    def test_one_choice_is_suggested_next_time_with_the_reason(self):
+        self._teach(category='Groceries')
+        line = self._start(self.NEXT).data['lines'][0]
+        self.assertEqual(line['suggestion']['category'], 'Groceries')
+        reason = next(f['reason'] for f in line['suggestion']['review'] if f['field'] == 'category')
+        self.assertIn('you chose: Groceries', reason)
+
+    def test_numbers_direction_and_account_must_be_the_same(self):
+        self._teach(category='Groceries')
+        for row in ("10/05/2025,POS 7788 Al Madina # 9954321,,750.00,12350.00\n",
+                    "10/05/2025,POS 4411 Al Madina # 9954321,750.00,,13850.00\n"):
+            self.assertNotIn('learned', self._start(self.HEAD + row).data['lines'][0]['suggestion'])
+        self.assertEqual(self._learned(self.cash), [])
+
+    def test_transfer_and_lender_are_learned(self):
+        self._teach(transaction_type='Transfer', counter_account_id=self.cash.id)
+        s = self._start(self.NEXT).data['lines'][0]['suggestion']
+        self.assertEqual((s['type'], s['counter_account_id']), ('Transfer', self.cash.id))
+        self.assertEqual([f['field'] for f in s['review']].count('counter_account'), 1)
+        # The newer choice wins, and says what came before.
+        self._teach(self.FIRST.replace('900', '901').replace('13100', '13099'), transaction_type='Expense', category='Loan Paid', counter_account_id=self.cash.id)
+        s = self._start(self.NEXT).data['lines'][0]['suggestion']
+        self.assertEqual((s['type'], s['category'], s['counter_account_id']), ('Expense', 'Loan Paid', self.cash.id))
+        self.assertIn('Before that you chose: Transfer with Cash Box', s['learned']['reason'])
+
+    def test_deleted_account_is_not_suggested(self):
+        other = Account.objects.create(account_name='Short Lived', account_type='Cash')
+        self._teach(transaction_type='Transfer', counter_account_id=other.id)
+        Transaction.objects.filter(to_account=other).delete()
+        other.delete()
+        self.assertEqual(self._start(self.NEXT).data['lines'][0]['suggestion']['type'], 'Expense')
+
+    def test_school_is_learned(self):
+        from students.models import School
+        school = School.objects.create(name='Green Valley School')
+        data = self._start(self.HEAD + "10/04/2025,Raast 2222 parents,900.00,,14900.00\n").data
+        self._act(data['id'], data['lines'][0]['id'], 'approve', {'notes': 'zz', 'category': 'Fee', 'school_id': school.id})
+        s = self._start(self.HEAD + "10/05/2025,Raast 2222 parents,500.00,,15400.00\n").data['lines'][0]['suggestion']
+        self.assertEqual((s['category'], s['school_id']), ('Fee', school.id))
+
+    def test_nothing_new_to_check_when_history_agrees(self):
+        data = self._start(self.FIRST).data
+        self._act(data['id'], data['lines'][0]['id'], 'approve', {'category': 'Groceries'})   # bank's own wording kept
+        s = self._start(self.NEXT).data['lines'][0]['suggestion']
+        self.assertIn('learned', s)
+        self.assertEqual(s['review'], [])
+
+    def test_view_and_forget(self):
+        self._teach(category='Groceries')
+        item, = self._learned()
+        self.assertEqual((item['kind'], item['detail']), ('rule', 'Money out: Groceries'))
+        count = Transaction.objects.count()
+        self.client.force_authenticate(self.teacher)
+        self.assertEqual(self.client.delete(f'/api/ai/reconcile/learned/{item["id"]}/').status_code, 403)
+        self.assertEqual(self.client.get('/api/ai/reconcile/learned/', {'account': self.bank.id}).status_code, 403)
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.delete(f'/api/ai/reconcile/learned/{item["id"]}/').status_code, 204)
+        self.assertEqual(self.client.delete(f'/api/ai/reconcile/learned/{item["id"]}/').status_code, 404)
+        self.assertEqual((self._learned(), Transaction.objects.count()), ([], count))
+        self.assertNotIn('learned', self._start(self.NEXT).data['lines'][0]['suggestion'])
+
+    def test_kept_entry_is_listed(self):
+        t = Transaction.objects.get(notes='Fee Ali')
+        pk = self._start(self.FIRST).data['id']
+        self.client.post(f'/api/ai/reconcile/{pk}/decide/', {'kind': 'keep', 'ids': [t.id], 'reason': 'Cash'}, format='json')
+        item, = self._learned()
+        self.assertEqual((item['kind'], item['detail']), ('keep', 'Cash'))
+        self.assertIn('Fee Ali', item['title'])
+
+    def test_undo_forgets_what_it_learned_unless_learned_again(self):
+        from .models import ReconciliationSession
+        from .reconciliation import approve_line
+        from .undo import history, recorded, undo
+        pk = self._start(self.FIRST).data['id']
+        session = ReconciliationSession.objects.get(pk=pk)
+        with recorded(session, self.admin, 'x'):
+            approve_line(session, session.lines.get().pk, {'category': 'Groceries'})
+        self.assertEqual(len(self._learned()), 1)
+        undo(session, self.admin, history(self.bank.id)[0]['id'])
+        self.assertEqual(self._learned(), [])
+
+    def test_past_choices_are_learned_once(self):
+        from importlib import import_module
+
+        from django.apps import apps
+
+        from .models import ReconciliationMemory
+        self._teach(category='Groceries')
+        ReconciliationMemory.objects.all().delete()
+        for _ in range(2):
+            import_module('ai.migrations.0005_learned_rules').learn_from_past(apps, None)
+        self.assertEqual([i['detail'] for i in self._learned()], ['Money out: Groceries'])

@@ -115,6 +115,13 @@ export const bulkReconcile = (id, body) =>
 export const undoReconcile = (id, historyId) =>
   call(() => client.post(`/api/ai/reconcile/${id}/undo/`, { id: historyId }, { headers: authHeaders() }), 'Could not undo');
 
+// What the agent remembers for an account, and forgetting one of those.
+export const getLearned = (accountId) =>
+  call(() => client.get('/api/ai/reconcile/learned/', { headers: authHeaders(), params: { account: accountId } }),
+    'Could not load what was learned');
+export const forgetLearned = (id) =>
+  call(() => client.delete(`/api/ai/reconcile/learned/${id}/`, { headers: authHeaders() }), 'Could not delete');
+
 export const discardReconciliation = (id) =>
   call(() => client.delete(`/api/ai/reconcile/${id}/`, { headers: authHeaders() }), 'Could not discard');
 
@@ -126,6 +133,8 @@ const reconcileService = {
   decideEntries,
   bulkReconcile,
   undoReconcile,
+  getLearned,
+  forgetLearned,
   skipEarlierRows,
   getBooksBalanceAt,
   getStatementColumns,

@@ -103,7 +103,7 @@ def undo(session: ReconciliationSession, user, log_id: int) -> None:
     if any(current.get(i) != after for i, (_b, after) in changes['entries'].items()):
         raise stale
     memory = _memory(session.account_id)
-    if any(memory.get(k) != after for k, (_b, after) in changes['memory'].items()):
+    if any(memory.get(k) != after for k, (_b, after) in changes['memory'].items() if not k.startswith('rule:')):
         raise stale
     # A discarded reconciliation has no rows left to put back.
     lines = _lines([int(i) for i in changes['lines']])
@@ -127,6 +127,8 @@ def undo(session: ReconciliationSession, user, log_id: int) -> None:
             ReconciliationLine.objects.filter(pk=int(i)).update(**{
                 **before, 'deposit': Decimal(before['deposit']), 'withdrawal': Decimal(before['withdrawal'])})
     for k, (before, _after) in changes['memory'].items():
+        if memory.get(k) != _after:
+            continue    # learned again since: the newer choice stays
         kind, key = k.split(':', 1)
         where = {'account_id': session.account_id, 'kind': kind, 'key': key}
         if before is None:

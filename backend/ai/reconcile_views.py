@@ -343,6 +343,28 @@ class ReconcileUndoView(_AdminView):
         return self._run(go)
 
 
+class ReconcileLearnedView(_AdminView):
+    """GET /api/ai/reconcile/learned/?account=<id> -> what is remembered for the account."""
+
+    def get(self, request):
+        from .learned import serialize_memory
+        try:
+            account = Account.objects.get(pk=request.query_params.get('account'))
+        except (Account.DoesNotExist, ValueError):
+            raise NotFound('Account not found.')
+        return Response(serialize_memory(account))
+
+
+class ReconcileForgetView(_AdminView):
+    """DELETE /api/ai/reconcile/learned/<memory id>/ -> forget one; the books are not changed."""
+
+    def delete(self, request, pk):
+        from .models import ReconciliationMemory
+        if not ReconciliationMemory.objects.filter(pk=pk).delete()[0]:
+            raise NotFound('That was already deleted.')
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class ReconcileAdjustView(_AdminView):
     """POST /api/ai/reconcile/<id>/adjust/  {confirm: true, expected_difference: "123.45"}"""
     parser_classes = [JSONParser]

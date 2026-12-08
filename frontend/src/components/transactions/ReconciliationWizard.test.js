@@ -1,6 +1,7 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import ReconciliationWizard from './ReconciliationWizard';
+import { LearnedPanel } from './LearnedPanel';
 import axios from 'axios';
 import * as service from '../../services/reconcileService';
 
@@ -14,6 +15,8 @@ jest.mock('../../services/reconcileService', () => ({
   decideEntries: jest.fn(),
   bulkReconcile: jest.fn(),
   undoReconcile: jest.fn(),
+  getLearned: jest.fn(),
+  forgetLearned: jest.fn(),
   getReconciliation: jest.fn(),
   getStatementColumns: jest.fn(),
   skipEarlierRows: jest.fn(),
@@ -435,5 +438,25 @@ test('finish: says what the difference is, adds an adjustment only after confirm
   service.completeReconciliation.mockResolvedValue({ ok: true, data: {} });
   fireEvent.click(await screen.findByText('Finish without adjusting'));
   expect(await screen.findByText('Choose the account and upload its statement')).toBeInTheDocument();
+  confirm.mockRestore();
+});
+
+test('learned: lists what it remembers and forgets one only after confirming', async () => {
+  service.getLearned.mockResolvedValue({ ok: true, data: [
+    { id: 3, kind: 'rule', title: 'POS Al Madina', detail: 'Money out: Groceries', when: '2026-03-01' },
+    { id: 4, kind: 'keep', title: 'Cash fee', detail: 'Paid in cash', when: '2026-03-02' },
+  ] });
+  service.forgetLearned.mockResolvedValue({ ok: true });
+  const back = jest.fn();
+  render(<LearnedPanel account={{ id: 1, account_name: 'Bank' }} onBack={back} />);
+  expect(await screen.findByText('Money out: Groceries')).toBeInTheDocument();
+  expect(service.getLearned).toHaveBeenCalledWith(1);
+  const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  fireEvent.click(screen.getByLabelText('Forget POS Al Madina'));
+  expect(service.forgetLearned).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText('Forget POS Al Madina'));
+  await waitFor(() => expect(screen.queryByText('Money out: Groceries')).not.toBeInTheDocument());
+  expect(service.forgetLearned).toHaveBeenCalledWith(3);
+  expect(screen.getByText('Paid in cash')).toBeInTheDocument();
   confirm.mockRestore();
 });

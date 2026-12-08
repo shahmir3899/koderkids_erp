@@ -10,6 +10,7 @@ import { toast } from 'react-toastify';
 import { AccountSelect } from '../common/ui/AccountSelect';
 import { ColumnPicker } from './ColumnPicker';
 import { FullReconciliation } from './FullReconciliation';
+import { LearnedPanel } from './LearnedPanel';
 import {
   getReconciliation,
   getStatementColumns,
@@ -58,6 +59,7 @@ export const ReconciliationWizard = ({
   const [session, setSession] = useState(null);
   const [mode, setMode] = useState('quick'); // 'quick' = missing rows only, 'full' = both ways
   const [showFull, setShowFull] = useState(false);
+  const [showLearned, setShowLearned] = useState(false);
   const [resumable, setResumable] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -326,6 +328,14 @@ export const ReconciliationWizard = ({
   };
 
   // ---- views -------------------------------------------------------------
+  const chosenAccount = accounts.find((a) => String(a.id) === String(accountId));
+  if (!session && showLearned && chosenAccount) {
+    return (
+      <div style={styles.wrap}>
+        <LearnedPanel account={chosenAccount} onBack={() => setShowLearned(false)} />
+      </div>
+    );
+  }
   if (!session) {
     return (
       <div style={styles.wrap}>
@@ -334,6 +344,9 @@ export const ReconciliationWizard = ({
           Account
           <AccountSelect label="Account" accounts={accounts} value={accountId} onChange={setAccountId} style={{ marginTop: 4 }} />
         </div>
+        {chosenAccount && (
+          <button type="button" style={styles.small} onClick={() => setShowLearned(true)}>What it learned for this account</button>
+        )}
 
         <div role="group" aria-label="Reconciliation type" style={{ display: 'flex', gap: 8, margin: '10px 0' }}>
           {[
@@ -558,6 +571,10 @@ export const ReconciliationWizard = ({
                 </button>
               )}
             </div>
+          )}
+
+          {current.suggestion?.learned && !Object.values(flags).some((r) => r.startsWith(current.suggestion.learned.reason)) && (
+            <div style={styles.hint}>{current.suggestion.learned.reason}</div>
           )}
 
           <div style={{ ...styles.amount, color: edit.direction === 'in' ? '#6EE7B7' : edit.direction === 'out' ? '#FCA5A5' : '#fff' }}>

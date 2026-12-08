@@ -104,6 +104,12 @@ def start_session(user, account: Account, parsed: Dict[str, Any], file_name: str
     by_index.update({e['statement_index']: ('earlier', e) for e in result['earlier_unmatched']})
     by_index.update({e['statement_index']: ('unreadable', e) for e in result['unreadable']})
 
+    from .learned import apply_rule, find_rule
+    from students.models import School
+    rules = list(ReconciliationMemory.objects.filter(account=account, kind='rule').order_by('-id'))
+    account_names = {a['id']: a['name'] for a in accounts}
+    school_names = dict(School.objects.values_list('id', 'name')) if rules else {}
+
     categories = system_categories()
     lines = []
     seen = {}
@@ -114,6 +120,9 @@ def start_session(user, account: Account, parsed: Dict[str, Any], file_name: str
         suggestion = {}
         if entry:
             suggestion = dict(entry.get('suggestion') or {})
+            rule = find_rule(rules, entry.get('direction'), row['description'])
+            if rule:
+                apply_rule(suggestion, rule, row.get('type_rule'), account_names, school_names)
             if first != i:
                 suggestion['duplicate_of'] = first + 1
             # Only suggest a category that exists in the system's category list.
@@ -181,6 +190,12 @@ def review_flags(row: Dict[str, Any], bucket: str, suggestion: Dict[str, Any]) -
             if named else 'This looks like a transfer. ') + 'Choose the other account.'})
     if suggestion.get('type') == 'Income' and not suggestion.get('school_id'):
         flags.append({'field': 'school', 'reason': 'Choose the school this money came from, or "No school".'})
+    learned = suggestion.get('learned')
+    if learned and learned['check']:
+        field = 'counter_account' if suggestion.get('type') == 'Transfer' else 'category'
+        flags = [f for f in flags if f['field'] != field or (field == 'category' and not suggestion.get('category'))]
+        if not any(f['field'] == field for f in flags):
+            flags.append({'field': field, 'reason': f'{learned["reason"]} Check it fits this entry.'})
     if not (row.get('description') or '').strip():
         flags.append({'field': 'description', 'reason': 'No description was read. Add one.'})
     return flags
@@ -363,15 +378,18 @@ def approve_line(session: ReconciliationSession, line_id: int, edits: Optional[D
         else:
             fields['from_account'], fields['to_account'] = session.account, counter
 
+    from .learned import remember
     created = Transaction.objects.create(**fields)  # save() moves the balance
     line.transaction = created
     line.status = 'approved'
     line.date = txn_date
     line.save(update_fields=['transaction', 'status', 'deposit', 'withdrawal', 'date'])
     if txn_type != 'Transfer':
-        learn_category(session, line, 'in' if into else 'out', category, school)
+        learn_category(session, line, 'in' if into else 'out', category, school,
+                       fields.get('from_account' if into else 'to_account'))
     else:
         learn_transfer(session, line, 'in' if into else 'out', fields['to_account'] if out else fields['from_account'])
+    remember(session, line, 'in' if into else 'out', created)
     return line
 
 
@@ -384,7 +402,7 @@ def _line_direction(line: ReconciliationLine) -> Optional[str]:
 
 
 def learn_category(session: ReconciliationSession, approved: ReconciliationLine, direction: str,
-                   category: str, school=None) -> int:
+                   category: str, school=None, lender: Optional[Account] = None) -> int:
     """
     Suggest ``category`` for pending lines that look like the one just approved, so
     the user picks a category once per kind of entry, not once per row. A suggestion
@@ -410,6 +428,8 @@ def learn_category(session: ReconciliationSession, approved: ReconciliationLine,
         if direction == 'in' and school is not None and not suggestion.get('school_id'):
             suggestion.update(school_id=school.id, school_name=school.name)
             learned.append('school')
+        if category in LOAN_CATEGORIES and lender is not None and not suggestion.get('counter_account_id'):
+            suggestion.update(counter_account_id=lender.id, counter_account_name=lender.account_name)
         review = [f for f in suggestion.get('review') or [] if f.get('field') not in learned]
         suggestion['review'] = review + [{'field': f, 'reason': reason} for f in learned]
         other.suggestion = suggestion

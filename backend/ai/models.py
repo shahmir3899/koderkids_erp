@@ -252,13 +252,14 @@ class ReconciliationLine(models.Model):
 class ReconciliationMemory(models.Model):
     """
     A decision the user made while reconciling an account, remembered for next time.
-    ``key`` holds the entry ids it is about, smallest first, joined by "-".
+    ``key`` holds the entry ids it is about, smallest first, joined by "-"; for a rule, "in:wording" (see learned).
     """
 
     KIND_CHOICES = [
         ('keep', 'Entry kept although it is not on the statement'),
         ('not_duplicate', 'Entries that are separate payments'),
         ('group', 'Entries that together are several statement rows'),
+        ('rule', 'What the user chose for a wording'),
     ]
 
     account = models.ForeignKey('finance.Account', on_delete=models.CASCADE, related_name='reconciliation_memory')
