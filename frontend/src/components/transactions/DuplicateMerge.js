@@ -57,7 +57,7 @@ export function DuplicateMerge({ sessionId, pair, onMerged, onNotDuplicate }) {
   const merge = async () => {
     const changes = remove.changes.map((c) => `${c.account}: ${pkr(-c.amount, true)}`).join('\n');
     if (!window.confirm(`Delete the entry dated ${remove.date} (${remove.notes || remove.category}) and keep the other one?`
-      + `\n\nBalances will change:\n${changes}\n\nThis cannot be undone here.`)) return;
+      + `\n\nBalances will change:\n${changes}\n\nYou can undo this afterwards.`)) return;
     setBusy(true);
     setError('');
     const res = await mergeDuplicate(sessionId, { keep_id: keep.id, remove_id: remove.id, ...form });

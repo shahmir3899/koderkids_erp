@@ -418,6 +418,12 @@ export const ReconciliationWizard = ({
           onBack={() => setShowFull(false)}
           onReview={(id) => { setViewId(id); setShowFull(false); }}
           onChanged={refreshSession}
+          onFinished={() => {
+            toast.success('Reconciliation finished');
+            setSession(null);
+            setShowFull(false);
+            if (onRefresh) onRefresh();
+          }}
         />
       </div>
     );

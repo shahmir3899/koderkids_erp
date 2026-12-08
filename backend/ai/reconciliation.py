@@ -583,13 +583,18 @@ def balance_status(session: ReconciliationSession) -> Dict[str, Any]:
 
 
 @db_transaction.atomic
-def create_adjustment(session: ReconciliationSession, expected_difference: Decimal) -> Transaction:
+def create_adjustment(session: ReconciliationSession, expected_difference: Decimal, day=None,
+                      reason: str = '') -> Transaction:
     """
     Last resort when the balance still differs after every line is decided.
     ``expected_difference`` must equal the current difference, so a stale
     confirmation (the numbers moved since the user looked) is refused.
+    Reports leave this category out: it corrects the balance, it is not income or expense.
     """
     _require_open(session)
+    day = _parse_edit_date(day) if day else session.period_to
+    if day and session.period_to and not (session.period_from or day) <= day <= session.period_to:
+        raise ReconciliationError('Use a date inside the statement period, or the balance will not match.')
     if session.adjustment_transaction_id:
         raise ReconciliationError('An adjustment was already made for this reconciliation.')
     status = balance_status(session)
@@ -605,11 +610,13 @@ def create_adjustment(session: ReconciliationSession, expected_difference: Decim
 
     note = (f'RECONCILIATION ADJUSTMENT: balance corrected by {difference:,.2f} to match the statement '
             f'closing balance (session #{session.pk}).')
+    if reason.strip():
+        note = f'{reason.strip()[:300]} ({note})'
     if difference > 0:
-        txn = Transaction.objects.create(date=session.period_to, transaction_type='Income', amount=difference,
+        txn = Transaction.objects.create(date=day, transaction_type='Income', amount=difference,
                                          category=ADJUSTMENT_CATEGORY, to_account=session.account, notes=note)
     else:
-        txn = Transaction.objects.create(date=session.period_to, transaction_type='Expense', amount=-difference,
+        txn = Transaction.objects.create(date=day, transaction_type='Expense', amount=-difference,
                                          category=ADJUSTMENT_CATEGORY, from_account=session.account, notes=note)
     session.adjustment_transaction = txn
     session.save(update_fields=['adjustment_transaction', 'updated_at'])
@@ -620,8 +627,11 @@ def complete_session(session: ReconciliationSession) -> ReconciliationSession:
     _require_open(session)
     if session.lines.filter(status='pending').exists():
         raise ReconciliationError('Some lines are still waiting for review.')
+    difference = balance_status(session)['difference']
+    if difference and abs(difference) > TOLERANCE:
+        session.parse_notes = [*(session.parse_notes or []), f'Finished with a difference of PKR {difference:,.2f}.']
     session.status = 'completed'
-    session.save(update_fields=['status', 'updated_at'])
+    session.save(update_fields=['status', 'parse_notes', 'updated_at'])
     return session
 
 

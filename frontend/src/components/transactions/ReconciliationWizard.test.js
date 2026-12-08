@@ -12,6 +12,8 @@ jest.mock('../../services/reconcileService', () => ({
   mergeDuplicate: jest.fn(),
   mergeSplit: jest.fn(),
   decideEntries: jest.fn(),
+  bulkReconcile: jest.fn(),
+  undoReconcile: jest.fn(),
   getReconciliation: jest.fn(),
   getStatementColumns: jest.fn(),
   skipEarlierRows: jest.fn(),
@@ -362,5 +364,76 @@ test('split payments: starts on the suggested side and merges only after confirm
   expect(confirm.mock.calls[1][0]).toContain('Delete 1 entry');
   expect(service.mergeSplit).toHaveBeenCalledWith(7, { keep: 'rows', entry_ids: [51], rows: [
     { line_id: 8, category: 'Setup', notes: 'part / Tablets' }, { line_id: 9, category: 'Setup', notes: 'part / Tablets' }] });
+  confirm.mockRestore();
+});
+
+const fullReport = (over) => ({
+  matched: 1, rows: 1, period: { from: '2026-03-01', to: '2026-03-31' }, before_count: 0, differing: [], missing: [],
+  extra: [], duplicates: [], splits: [], adjustments: [], history: [], pending: 0, status: 'open', has_adjustment: false,
+  books_balance: 1000, statement_closing: 1250,
+  gap: { difference: 250, missing: 0, extra: 0, kept: 250, adjustments: 0, differing: 0, before: 0, stored_balance: 0, unexplained: 0 },
+  ...over,
+});
+const openFull = async (report) => {
+  const pending = line({ bucket: 'new', withdrawal: 900, suggestion: { type: 'Expense', category: 'Rent', review: [] } });
+  await start([pending]);
+  service.getReconciliation.mockResolvedValue({ ok: true, data: session([pending]) });
+  service.getFullReport.mockResolvedValue({ ok: true, data: report });
+  fireEvent.click(screen.getByText('Full reconciliation'));
+  await screen.findByText('Finish');
+};
+const spend = (id, over) => ({ id, date: '2026-03-04', type: 'Expense', category: 'Other', notes: `Paid ${id}`, amount: 100, effect: -100, kept: false, reason: '', ...over });
+
+test('bulk: pre-ticks only ready rows, confirms with the difference, lists what was skipped, can be undone', async () => {
+  const report = fullReport({
+    pending: 2,
+    missing: [
+      { id: 1, date: '2026-03-02', description: 'Ready row', deposit: 100, withdrawal: 0, status: 'pending', ready: true, type: 'Income', category: 'Fees' },
+      { id: 2, date: '2026-03-03', description: 'Unsure row', deposit: 50, withdrawal: 0, status: 'pending', ready: false },
+    ],
+    extra: [spend(51), spend(52)],
+  });
+  await openFull(report);
+  expect(screen.getByLabelText('Select 2026-03-02 Ready row')).toBeChecked();
+  expect(screen.queryByLabelText('Select 2026-03-03 Unsure row')).not.toBeInTheDocument();
+  expect(screen.getByText('Keep selected (0)')).toBeDisabled();
+  expect(screen.getByText(/Before you can finish/)).toBeInTheDocument();
+
+  const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+  fireEvent.click(screen.getByText('Add selected (1)'));
+  expect(service.bulkReconcile).not.toHaveBeenCalled();
+  expect(confirm.mock.calls[0][0]).toContain('Expected after: +PKR 150.00');
+
+  service.bulkReconcile.mockResolvedValue({ ok: true, data: { ...report, history: [{ id: 9, label: 'Kept 1 entry' }],
+    bulk: { done: 1, failed: [{ item: 52, error: 'It changed.' }] } } });
+  fireEvent.click(screen.getByLabelText('Select 2026-03-04 Paid 51'));
+  fireEvent.click(screen.getByLabelText('Select 2026-03-04 Paid 52'));
+  fireEvent.change(screen.getByLabelText('Reason for all'), { target: { value: 'Cash' } });
+  fireEvent.click(screen.getByText('Keep selected (2)'));
+  expect(await screen.findByText('2026-03-04 Paid 52: It changed.')).toBeInTheDocument();
+  expect(service.bulkReconcile).toHaveBeenCalledWith(7, { action: 'keep', items: [51, 52], reason: 'Cash' });
+
+  service.undoReconcile.mockResolvedValue({ ok: true, data: report });
+  fireEvent.click(screen.getByText('Undo last action'));
+  await waitFor(() => expect(screen.queryByText('Undo last action')).not.toBeInTheDocument());
+  expect(service.undoReconcile).toHaveBeenCalledWith(7, 9);
+  confirm.mockRestore();
+});
+
+test('finish: says what the difference is, adds an adjustment only after confirming, or finishes without', async () => {
+  await openFull(fullReport({ extra: [spend(51, { kept: true, effect: -250 })] }));
+  expect(screen.getByText(/all from the entry you kept/)).toBeInTheDocument();
+  const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+  fireEvent.click(screen.getByText('Add an adjustment'));
+  expect(screen.getByText('Add adjustment')).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Adjustment reason'), { target: { value: 'Agreed' } });
+  fireEvent.click(screen.getByText('Add adjustment'));
+  expect(service.adjustReconciliation).not.toHaveBeenCalled();
+  service.adjustReconciliation.mockResolvedValue({ ok: true, data: {} });
+  fireEvent.click(screen.getByText('Add adjustment'));
+  await waitFor(() => expect(service.adjustReconciliation).toHaveBeenCalledWith(7, 250, { date: '2026-03-31', reason: 'Agreed' }));
+  service.completeReconciliation.mockResolvedValue({ ok: true, data: {} });
+  fireEvent.click(await screen.findByText('Finish without adjusting'));
+  expect(await screen.findByText('Choose the account and upload its statement')).toBeInTheDocument();
   confirm.mockRestore();
 });

@@ -57,6 +57,10 @@ class IncomeDeleteView(APIView):
             return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
+# Entries that only correct an account's balance. They are not income or expense, so reports leave them out.
+ADJUSTMENT_CATEGORIES = ('Reconciliation Adjustment', 'Balance Adjustment')
+
+
 class Transaction(models.Model):
     TRANSACTION_TYPES = [
         ('Income', 'Income'),

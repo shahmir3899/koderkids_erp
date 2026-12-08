@@ -19,6 +19,7 @@ from finance.models import Account
 from . import reconciliation as rec
 from .column_mapping import SPREADSHEETS, MappingError
 from .models import ReconciliationSession
+from .undo import recorded, undo
 
 logger = logging.getLogger(__name__)
 
@@ -235,7 +236,8 @@ class ReconcileMergeView(_AdminView):
             return Response({'error': 'Choose which entry to keep.'}, status=status.HTTP_400_BAD_REQUEST)
 
         def go():
-            merge_duplicate(session, request.user, keep_id, remove_id, request.data)
+            with recorded(session, request.user, 'Merged a duplicate'):
+                merge_duplicate(session, request.user, keep_id, remove_id, request.data)
             return Response(full_report(self._session(pk)))
         return self._run(go)
 
@@ -260,7 +262,8 @@ class ReconcileSplitView(_AdminView):
             return Response({'error': 'Choose which entries to keep.'}, status=status.HTTP_400_BAD_REQUEST)
 
         def go():
-            merge_split(session, request.user, entry_ids, rows, keep)
+            with recorded(session, request.user, 'Merged a split payment'):
+                merge_split(session, request.user, entry_ids, rows, keep)
             return Response(full_report(self._session(pk)))
         return self._run(go)
 
@@ -299,6 +302,47 @@ class ReconcileDecideView(_AdminView):
         return Response(full_report(session))
 
 
+class ReconcileBulkView(_AdminView):
+    """
+    POST /api/ai/reconcile/<id>/bulk/ {confirm: true, action, items: [..], reason?}
+    action = merge_duplicates | merge_splits | add_rows | keep. Returns the full report plus ``bulk``.
+    """
+    parser_classes = [JSONParser]
+
+    def post(self, request, pk):
+        from .bulk import LABELS, MAX_ITEMS, run_bulk
+        from .full_reconciliation import full_report
+        session = self._session(pk)
+        action, items = request.data.get('action'), request.data.get('items')
+        if request.data.get('confirm') is not True:
+            return Response({'error': 'This must be explicitly confirmed.'}, status=status.HTTP_400_BAD_REQUEST)
+        if action not in LABELS or not isinstance(items, list) or not 0 < len(items) <= MAX_ITEMS:
+            return Response({'error': f'Choose between 1 and {MAX_ITEMS} items.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        def go():
+            result = run_bulk(session, request.user, action, items, str(request.data.get('reason') or '').strip()[:300])
+            return Response({**full_report(self._session(pk)), 'bulk': result})
+        return self._run(go)
+
+
+class ReconcileUndoView(_AdminView):
+    """POST /api/ai/reconcile/<id>/undo/ {id: <history id>} -> the full report."""
+    parser_classes = [JSONParser]
+
+    def post(self, request, pk):
+        from .full_reconciliation import full_report
+        session = self._session(pk)
+        try:
+            log_id = int(request.data.get('id'))
+        except (TypeError, ValueError):
+            return Response({'error': 'Choose what to undo.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        def go():
+            undo(session, request.user, log_id)
+            return Response(full_report(self._session(pk)))
+        return self._run(go)
+
+
 class ReconcileAdjustView(_AdminView):
     """POST /api/ai/reconcile/<id>/adjust/  {confirm: true, expected_difference: "123.45"}"""
     parser_classes = [JSONParser]
@@ -314,7 +358,8 @@ class ReconcileAdjustView(_AdminView):
             return Response({'error': 'expected_difference is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
         def go():
-            rec.create_adjustment(session, expected)
+            with recorded(session, request.user, 'Added a balance adjustment'):
+                rec.create_adjustment(session, expected, request.data.get('date'), str(request.data.get('reason') or ''))
             return Response(rec.serialize_session(self._session(pk)))
         return self._run(go)
 

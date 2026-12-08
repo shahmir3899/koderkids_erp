@@ -18,7 +18,7 @@ from .views import (
 )
 from .reconcile_views import (
     ReconcileStartView,
-    ReconcileFullReportView, ReconcileMergeView, ReconcileSplitView, ReconcileDecideView,
+    ReconcileFullReportView, ReconcileMergeView, ReconcileSplitView, ReconcileBulkView, ReconcileUndoView, ReconcileDecideView,
     ReconcileSkipEarlierView,
     ReconcileBalanceAtView,
     ReconcileColumnsView,
@@ -63,6 +63,8 @@ urlpatterns = [
     path('reconcile/<int:pk>/merge/', ReconcileMergeView.as_view(), name='reconcile-merge'),
     path('reconcile/<int:pk>/split/', ReconcileSplitView.as_view(), name='reconcile-split'),
     path('reconcile/<int:pk>/decide/', ReconcileDecideView.as_view(), name='reconcile-decide'),
+    path('reconcile/<int:pk>/bulk/', ReconcileBulkView.as_view(), name='reconcile-bulk'),
+    path('reconcile/<int:pk>/undo/', ReconcileUndoView.as_view(), name='reconcile-undo'),
     path('reconcile/<int:pk>/adjust/', ReconcileAdjustView.as_view(), name='reconcile-adjust'),
     path('reconcile/<int:pk>/complete/', ReconcileCompleteView.as_view(), name='reconcile-complete'),
 ]

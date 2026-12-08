@@ -11,14 +11,14 @@ import re
 from collections import Counter
 from datetime import timedelta
 from itertools import combinations
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from django.db import transaction as db_transaction
 
 from finance.models import Account, Transaction
 
-from .duplicates import LARGE_AMOUNT, _snapshot, entry_links, memory_key, merge_categories, merge_notes
-from .models import AIAuditLog, ReconciliationLine, ReconciliationMemory, ReconciliationSession
+from .duplicates import LARGE_AMOUNT, entry_links, memory_key, merge_categories, merge_notes
+from .models import ReconciliationLine, ReconciliationMemory, ReconciliationSession
 from .statement_matcher import _words
 
 WINDOW_DAYS = 15      # rows this close to the entry
@@ -200,7 +200,7 @@ def serialize_split(split: Dict[str, Any], entry) -> Dict[str, Any]:
 
 @db_transaction.atomic
 def merge_split(session: ReconciliationSession, user, entry_ids: List[int], row_edits: List[Dict[str, Any]],
-                keep: str = 'rows') -> None:
+                keep: str = 'rows', found: Optional[Dict[str, Any]] = None) -> None:
     """
     ``keep='rows'``: one entry per statement row; the entries that repeat them are deleted.
     ``keep='entries'``: the user's entries stay as they are; the rows' own entries are deleted.
@@ -213,33 +213,27 @@ def merge_split(session: ReconciliationSession, user, entry_ids: List[int], row_
     session = ReconciliationSession.objects.select_for_update().get(pk=session.pk)
     _require_open(session)
     edits = {int(r['line_id']): r for r in row_edits}
-    split = next((s for s in compare(session)['splits']
+    split = next((s for s in (found or compare(session))['splits']
                   if {e.id for e in s['extras']} == set(entry_ids)
                   and {line.id for line, _t in s['rows']} == set(edits)), None)
     if split is None:
         raise ReconciliationError('These entries changed and no longer add up. Reload and check again.')
 
     if keep == 'entries':
-        removed = [_snapshot(t) for _l, t in split['rows'] if t]
-        ReconciliationMemory.objects.create(
-            account=account, kind='group', user=user, key=memory_key(entry_ids), data={
+        ReconciliationMemory.objects.update_or_create(
+            account=account, kind='group', key=memory_key(entry_ids), defaults={'user': user, 'data': {
                 'entries': sorted(entry_ids),
                 'rows': [[line.date.isoformat(), int((line.deposit - line.withdrawal) * 100)]
-                         for line, _t in split['rows']]})
+                         for line, _t in split['rows']]}})
         for line, txn in split['rows']:
             if txn is not None:
                 Transaction.objects.get(pk=txn.pk).delete()
             ReconciliationLine.objects.filter(pk=line.pk).update(transaction=None, status='matched', bucket='matched')
-        AIAuditLog.objects.create(
-            user=user, agent='reconcile', user_message='Merged a split payment', action_name='merge_split',
-            action_params={'session': session.pk, 'account': account.pk, 'kept': sorted(entry_ids), 'removed': removed},
-            execution_result={}, status='success')
         return
 
     template = split['extras'][0]
     schools = {e.school_id for e in split['extras']}
     school_id = schools.pop() if len(schools) == 1 else None
-    log = {'removed': [_snapshot(e) for e in split['extras']], 'rows': []}
     for line, txn in split['rows']:
         edit = edits[line.id]
         category = edit.get('category') or (txn or template).category
@@ -251,10 +245,8 @@ def merge_split(session: ReconciliationSession, user, entry_ids: List[int], row_
             txn = Transaction(date=line.date, transaction_type=template.transaction_type, amount=amount,
                               from_account_id=template.from_account_id, to_account_id=template.to_account_id)
             txn.school_id = school_id
-            log['rows'].append({'created_for_line': line.id})
         else:
             txn = Transaction.objects.select_for_update().get(pk=txn.pk)
-            log['rows'].append(_snapshot(txn))
             txn.school_id = txn.school_id or school_id
         txn.category, txn.notes = category, notes
         txn.save()
@@ -263,6 +255,3 @@ def merge_split(session: ReconciliationSession, user, entry_ids: List[int], row_
             transaction_id=txn.id, **({'status': 'approved'} if line.status in ('pending', 'skipped') else {}))
     for e in split['extras']:
         Transaction.objects.get(pk=e.pk).delete()
-    AIAuditLog.objects.create(
-        user=user, agent='reconcile', user_message='Merged a split payment', action_name='merge_split',
-        action_params={'session': session.pk, 'account': account.pk, **log}, execution_result={}, status='success')

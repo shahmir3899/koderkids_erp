@@ -24,7 +24,7 @@ export function SplitMerge({ sessionId, split, onMerged, onSeparate }) {
     const added = keep === 'rows' ? split.rows.length - inBooks : 0;
     if (!window.confirm(`Delete ${deleted} entr${deleted === 1 ? 'y' : 'ies'}`
       + `${added ? ` and add ${added}` : ''}, keeping ${keep === 'rows' ? "the statement's rows" : 'your entries'}?`
-      + '\n\nThe account balance will change. This cannot be undone here.')) return;
+      + '\n\nThe account balance will change. You can undo this afterwards.')) return;
     setBusy(true);
     setError('');
     const res = await mergeSplit(sessionId, { keep, entry_ids: split.entries.map((e) => e.id), rows });

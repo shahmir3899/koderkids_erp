@@ -12,7 +12,7 @@ from typing import Any, Dict
 
 from django.db.models import Q
 
-from finance.models import Transaction
+from finance.models import ADJUSTMENT_CATEGORIES, Transaction
 
 from .duplicates import find_duplicates, serialize_duplicate
 from .models import ReconciliationMemory, ReconciliationSession
@@ -66,7 +66,8 @@ def compare(session: ReconciliationSession) -> Dict[str, Any]:
     pairs = {l.id: l.transaction_id for l in lines if l.transaction_id in by_id and l.transaction_id not in grouped_txns}
     taken = set(pairs.values()) | grouped_txns
     open_lines = [l for l in lines if l.id not in pairs and l.id not in grouped_lines]
-    open_txns = [t for t in txns if t.id not in taken]
+    # A balance adjustment is never a payment on a statement.
+    open_txns = [t for t in txns if t.id not in taken and t.category not in ADJUSTMENT_CATEGORIES]
     found = match_rows(
         [{'date': l.date, 'description': l.description, 'deposit': l.deposit, 'withdrawal': l.withdrawal}
          for l in open_lines],
@@ -76,6 +77,7 @@ def compare(session: ReconciliationSession) -> Dict[str, Any]:
     taken = set(pairs.values()) | grouped_txns
 
     extra_ids = [t.id for t in txns if t.id not in taken and _counted(session, t)
+                 and t.category not in ADJUSTMENT_CATEGORIES
                  and not (t.date and session.period_from and t.date < session.period_from)]
     # What the user decided before: entries to keep, and entries that are separate payments.
     kept, rejected = {}, set()
@@ -85,7 +87,8 @@ def compare(session: ReconciliationSession) -> Dict[str, Any]:
         elif m.kind == 'not_duplicate':
             rejected.add(m.key)
     # An entry dated just outside the file can still be a second copy of a row in it.
-    near_ids = [t.id for t in txns if t.id not in taken and t.id not in kept]
+    near_ids = [t.id for t in txns if t.id not in taken and t.id not in kept
+                and t.category not in ADJUSTMENT_CATEGORIES]
     duplicates = find_duplicates(txns, effect, lines, pairs, near_ids, rejected)
     busy = {t.id for d in duplicates if d['likely'] for t in (d['extra'], d['matched'])}
     splits = find_splits(txns, effect, [l for l in lines if l.id not in grouped_lines], pairs, near_ids, busy, rejected)
@@ -103,6 +106,9 @@ def _counted(session: ReconciliationSession, txn: Transaction) -> bool:
 
 
 def full_report(session: ReconciliationSession) -> Dict[str, Any]:
+    from .bulk import ready_to_add
+    from .undo import history
+
     c = compare(session)
     account, txns, effect, by_id = c['account'], c['txns'], c['effect'], c['by_id']
     lines, pairs, taken, extra_ids = c['lines'], c['pairs'], c['taken'], set(c['extra_ids'])
@@ -130,10 +136,14 @@ def full_report(session: ReconciliationSession) -> Dict[str, Any]:
             differing.append({'line_id': l.id, 'statement': float(net), 'entry': _entry(t, in_books)})
 
     same = Counter((t.date, t.amount, t.to_account_id == account.id) for t in txns)
-    extra, before_count = [], 0
-    extra_net = kept_net = before_net = ZERO
+    extra, adjustments, before_count = [], [], 0
+    extra_net = kept_net = before_net = adjust_net = ZERO
     for t in txns:
         if t.id in taken or not counted(t):
+            continue
+        if t.category in ADJUSTMENT_CATEGORIES and not (t.date and start and t.date < start):
+            adjust_net += effect[t.id]
+            adjustments.append(_entry(t, effect[t.id]))
             continue
         if t.id not in extra_ids:   # dated before the file starts
             before_count += 1
@@ -157,6 +167,7 @@ def full_report(session: ReconciliationSession) -> Dict[str, Any]:
             'missing': missing_net,
             'extra': -extra_net,
             'kept': -kept_net,
+            'adjustments': -adjust_net,
             'differing': differing_net,
             'before': opening - before_net,
             'stored_balance': -stored_error,
@@ -171,6 +182,8 @@ def full_report(session: ReconciliationSession) -> Dict[str, Any]:
         'missing': [{
             'id': l.id, 'date': l.date.isoformat() if l.date else None, 'description': l.description,
             'deposit': float(l.deposit), 'withdrawal': float(l.withdrawal), 'status': l.status,
+            'ready': ready_to_add(l), 'type': (l.suggestion or {}).get('type'),
+            'category': (l.suggestion or {}).get('category'),
         } for l in missing],
         'extra': extra,
         'differing': differing,
@@ -179,6 +192,11 @@ def full_report(session: ReconciliationSession) -> Dict[str, Any]:
                                            lambda t: _entry(t, effect[t.id])) for d in c['duplicates']],
         'splits': [serialize_split(s, lambda t: _entry(t, effect[t.id])) for s in c['splits']],
         'before_count': before_count,
+        'adjustments': adjustments,
+        'pending': sum(1 for l in lines if l.status == 'pending'),
+        'status': session.status,
+        'has_adjustment': session.adjustment_transaction_id is not None,
+        'history': history(account.id),
         'books_balance': float(books),
         'statement_closing': None if session.statement_closing is None else float(session.statement_closing),
         'gap': gap,

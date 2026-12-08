@@ -401,10 +401,11 @@ def check_balance(system_balance: Decimal, statement_closing: Optional[Decimal],
 def system_entries_for_account(account, date_from=None, date_to=None, pad_days: int = 7) -> List[Dict[str, Any]]:
     """Read-only: the account's transactions as plain dicts, oldest first."""
     from django.db.models import Q
-    from finance.models import Transaction
+    from finance.models import ADJUSTMENT_CATEGORIES, Transaction
 
-    qs = Transaction.objects.filter(Q(from_account=account) | Q(to_account=account)).select_related(
-        'from_account', 'to_account', 'school')
+    # A balance adjustment is never a payment on a statement.
+    qs = Transaction.objects.filter(Q(from_account=account) | Q(to_account=account)).exclude(
+        category__in=ADJUSTMENT_CATEGORIES).select_related('from_account', 'to_account', 'school')
     if date_from:
         qs = qs.filter(date__gte=date_from - timedelta(days=pad_days))
     if date_to:

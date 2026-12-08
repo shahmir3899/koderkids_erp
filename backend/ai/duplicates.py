@@ -15,7 +15,7 @@ from django.db import transaction as db_transaction
 
 from finance.models import Account, Transaction
 
-from .models import AIAuditLog, ReconciliationLine, ReconciliationSession
+from .models import ReconciliationLine, ReconciliationSession
 from .statement_matcher import DATE_WINDOW_DAYS, _similarity, _words, neighbouring_months
 
 CLOSE_DAYS = 30          # pairs this close rank higher
@@ -156,15 +156,10 @@ def serialize_duplicate(dup: Dict[str, Any], names: Dict[int, str], entry) -> Di
     }
 
 
-def _snapshot(txn: Transaction) -> Dict[str, Any]:
-    return {'id': txn.id, 'date': txn.date.isoformat() if txn.date else None, 'type': txn.transaction_type,
-            'amount': str(txn.amount), 'category': txn.category, 'from_account': txn.from_account_id,
-            'to_account': txn.to_account_id, 'school': txn.school_id, 'notes': txn.notes}
-
 
 @db_transaction.atomic
 def merge_duplicate(session: ReconciliationSession, user, keep_id: int, remove_id: int,
-                    edits: Dict[str, Any]) -> Transaction:
+                    edits: Dict[str, Any], found: Optional[Dict[str, Any]] = None) -> Transaction:
     """
     Keep one entry, delete the other. The kept one takes the statement's date (or ``edits['date']``),
     the chosen category and description, and the other's school if it had none.
@@ -179,12 +174,14 @@ def merge_duplicate(session: ReconciliationSession, user, keep_id: int, remove_i
     _require_open(session)
     list(Transaction.objects.select_for_update().filter(pk__in=[keep_id, remove_id]).order_by('pk'))
 
-    c = compare(session)
+    c = found or compare(session)    # ``found``: made under the same lock (bulk)
     dup = next((d for d in c['duplicates'] if {d['extra'].id, d['matched'].id} == {keep_id, remove_id}), None)
     if dup is None:
         raise ReconciliationError('These entries changed and no longer look like a duplicate. Reload and check again.')
-    keep, remove = Transaction.objects.get(pk=keep_id), Transaction.objects.get(pk=remove_id)
-    before = {'kept': _snapshot(keep), 'removed': _snapshot(remove)}
+    rows = Transaction.objects.in_bulk([keep_id, remove_id])
+    if len(rows) != 2:
+        raise ReconciliationError('One of these entries was deleted. Reload and check again.')
+    keep, remove = rows[keep_id], rows[remove_id]
 
     day = _parse_edit_date(edits['date']) if edits.get('date') else dup['line'].date
     if abs((day - dup['line'].date).days) > DATE_WINDOW_DAYS:
@@ -203,7 +200,4 @@ def merge_duplicate(session: ReconciliationSession, user, keep_id: int, remove_i
     ReconciliationLine.objects.filter(transaction_id=remove.id).update(transaction_id=keep.id)
     ReconciliationLine.objects.filter(pk=dup['line'].pk).update(transaction_id=keep.id)
     remove.delete()
-    AIAuditLog.objects.create(
-        user=user, agent='reconcile', user_message='Merged a duplicate entry', action_name='merge_duplicate',
-        action_params={'session': session.pk, **before}, execution_result={'kept': _snapshot(keep)}, status='success')
     return keep

@@ -647,9 +647,6 @@ class DuplicateTests(TestCase):
         self.assertEqual(self.bank.current_balance, before - 500000)
         self.assertEqual(self.lender.current_balance, D('-500000'))
         self.assertEqual(ReconciliationLine.objects.get(description='loan money').transaction_id, self.real.id)
-        # What was deleted can be looked up.
-        from .models import AIAuditLog
-        self.assertEqual(AIAuditLog.objects.get(action_name='merge_duplicate').action_params['removed']['id'], self.copy.id)
         # Sending it again cannot delete the entry that is left.
         self.assertEqual(self._merge(pk, self.real.id, self.copy.id).status_code, 400)
         self.assertEqual(self._merge(pk, self.copy.id, self.real.id).status_code, 400)
@@ -878,3 +875,161 @@ class TwoAccountSuggestionTests(TestCase):
         suggestion = {'type': 'Expense', 'counter_account_id': None}
         apply_two_account(suggestion, like, {'type': 'Expense'})
         self.assertEqual(suggestion, {'type': 'Expense', 'counter_account_id': None})
+
+
+class UndoBulkAdjustTests(TestCase):
+    setUp = ReconciliationFlowTests.setUp
+    _start = ReconciliationFlowTests._start
+    _line = ReconciliationFlowTests._line
+    _report = FullReconciliationTests._report
+    _expense = SplitAndKeepTests._expense
+    _split = SplitAndKeepTests._split
+    _entered_twice = SplitAndKeepTests._entered_twice
+    FILE = SplitAndKeepTests.FILE
+
+    def _post(self, pk, what, **body):
+        return self.client.post(f'/api/ai/reconcile/{pk}/{what}/', {'confirm': True, **body}, format='json')
+
+    def _state(self):
+        from .models import ReconciliationMemory
+        return (list(Transaction.objects.order_by('id').values()),
+                list(ReconciliationLine.objects.order_by('id').values()),
+                list(ReconciliationMemory.objects.values('kind', 'key', 'data')),
+                list(Account.objects.order_by('id').values_list('account_name', 'current_balance')))
+
+    def _undo(self, pk):
+        return self._post(pk, 'undo', id=self._report(pk)['history'][0]['id'])
+
+    def _check_undo(self, keep):
+        pk = self._entered_twice()
+        split, = self._report(pk)['splits']
+        before = self._state()
+        self.assertEqual(self._split(pk, split, keep).status_code, 200)
+        self.assertNotEqual(self._state(), before)
+        log = self._report(pk)['history'][0]['id']
+        self.assertEqual(self._undo(pk).status_code, 200)
+        self.assertEqual(self._state(), before)
+        self.assertEqual(self._post(pk, 'undo', id=log).status_code, 400)    # only once
+        self.assertEqual(self._state(), before)
+
+    def test_undo_puts_everything_back(self):
+        self._check_undo('rows')
+
+    def test_undo_keep_my_entries(self):
+        self._check_undo('entries')
+
+    def test_undo_refused_after_a_later_change(self):
+        pk = self._entered_twice()
+        split, = self._report(pk)['splits']
+        self._split(pk, split, 'entries')
+        self.mine.refresh_from_db()
+        line = ReconciliationLine.objects.filter(session=pk, pk=split['rows'][0]['line_id'])
+        line.update(status='skipped')
+        before = self._state()
+        self.assertEqual(self._undo(pk).status_code, 400)
+        self.assertEqual(self._state(), before)
+
+    def test_undo_is_for_this_account_and_admins(self):
+        pk = self._entered_twice()
+        split, = self._report(pk)['splits']
+        self._split(pk, split, 'rows')
+        log = self._report(pk)['history'][0]['id']
+        from .models import ReconciliationSession
+        other = ReconciliationSession.objects.create(user=self.admin, account=self.cash)
+        self.assertEqual(self._post(other.pk, 'undo', id=log).status_code, 400)
+        self.client.force_authenticate(self.teacher)
+        self.assertEqual(self._post(pk, 'undo', id=log).status_code, 403)
+        self.assertEqual(self._post(pk, 'bulk', action='keep', items=[1]).status_code, 403)
+
+    def test_bulk_keep_skips_what_fails_and_is_undone_together(self):
+        a, b = self._expense('250', 'One', 4), self._expense('333', 'Two', 5)
+        pk = self._start(self.FILE).data['id']
+        before = self._state()
+        on_statement = Transaction.objects.get(notes='Fee Ali').id
+        self.assertEqual(self._post(pk, 'bulk', action='keep', items=[a.id], confirm=False).status_code, 400)
+        self.assertEqual(self._post(pk, 'bulk', action='delete', items=[a.id]).status_code, 400)
+        res = self._post(pk, 'bulk', action='keep', items=[a.id, b.id, on_statement, 'x'], reason='Cash')
+        self.assertEqual((res.data['bulk']['done'], len(res.data['bulk']['failed'])), (2, 2))
+        self.assertEqual(res.data['history'][0]['label'], 'Kept 2 entries')
+        self.assertEqual([e['reason'] for e in res.data['extra'] if e['id'] in (a.id, b.id) and e['kept']], ['Cash'] * 2)
+        self._undo(pk)
+        self.assertEqual(self._state(), before)
+
+    def test_bulk_merge_splits(self):
+        pk = self._entered_twice()
+        split, = self._report(pk)['splits']
+        before = self._state()
+        item = {'keep': 'rows', 'entry_ids': [e['id'] for e in split['entries']], 'rows': split['rows']}
+        res = self._post(pk, 'bulk', action='merge_splits', items=[item, item])
+        self.assertEqual((res.data['bulk']['done'], len(res.data['bulk']['failed'])), (1, 1))
+        self.assertEqual(res.data['splits'], [])
+        self._undo(pk)
+        self.assertEqual(self._state(), before)
+
+    def test_bulk_add_takes_only_rows_with_nothing_to_check(self):
+        data = self._start(self.FILE).data
+        pk = data['id']
+        rows = [l for l in data['lines'] if l['status'] == 'pending' and float(l['withdrawal'] or 0) > 0]
+        ready, unsure = rows[0]['id'], rows[1]['id']
+        ReconciliationLine.objects.filter(pk=ready).update(
+            suggestion={'type': 'Expense', 'category': 'Other', 'review': []})
+        ReconciliationLine.objects.filter(pk=unsure).update(
+            suggestion={'type': 'Expense', 'category': 'Other', 'review': [{'field': 'category'}]})
+        flags = {m['id']: m['ready'] for m in self._report(pk)['missing']}
+        self.assertEqual((flags[ready], flags[unsure]), (True, False))
+        count = Transaction.objects.count()
+        res = self._post(pk, 'bulk', action='add_rows', items=[ready, unsure])
+        self.assertEqual((res.data['bulk']['done'], [f['item'] for f in res.data['bulk']['failed']]), (1, [unsure]))
+        self.assertEqual(Transaction.objects.count(), count + 1)
+        self.assertEqual(self._undo(pk).status_code, 200)
+        self.assertEqual(Transaction.objects.count(), count)
+
+    def test_adjustment_is_known_later_and_can_be_taken_back(self):
+        kept = self._expense('250', 'Paid in cash', 4)
+        data = self._start(self.FILE).data
+        pk = data['id']
+        self._post(pk, 'decide', kind='keep', ids=[kept.id])
+        ReconciliationLine.objects.filter(session=pk, status='pending').update(status='skipped')
+        difference = self._report(pk)['gap']['difference']
+        self.assertTrue(difference)
+        self.assertEqual(self._post(pk, 'adjust', expected_difference=str(difference), date='2031-01-01').status_code, 400)
+        period = self._report(pk)['period']
+        res = self._post(pk, 'adjust', expected_difference=str(difference), date=period['from'], reason='Agreed with owner')
+        self.assertEqual(res.status_code, 200, res.data)
+        t = Transaction.objects.get(category='Reconciliation Adjustment')
+        self.assertEqual(t.date.isoformat(), period['from'])
+        self.assertTrue(t.notes.startswith('Agreed with owner'))
+
+        report = self._report(pk)
+        self.assertEqual((report['gap']['difference'], report['gap']['adjustments']), (0.0, -difference))
+        self.assertEqual([e['id'] for e in report['adjustments']], [t.id])
+        self.assertNotIn(t.id, [e['id'] for e in report['extra']])
+        # A later upload does not list it as extra either.
+        self._undo(pk)
+        self.assertFalse(Transaction.objects.filter(pk=t.id).exists())
+        self.assertFalse(self._report(pk)['has_adjustment'])
+        self.assertEqual(self._report(pk)['gap']['difference'], difference)
+
+    def test_adjustments_are_not_income_or_expense(self):
+        from django.core.cache import cache
+        cache.clear()
+        before = self.client.get('/api/finance-summary/')
+        self.assertEqual(before.status_code, 200)
+        for category in ('Reconciliation Adjustment', 'Balance Adjustment'):
+            Transaction.objects.create(date=date(2025, 3, 3), transaction_type='Income', amount=D('77'),
+                                       category=category, to_account=self.bank)
+            Transaction.objects.create(date=date(2025, 3, 3), transaction_type='Expense', amount=D('33'),
+                                       category=category, from_account=self.bank)
+        cache.clear()
+        after = self.client.get('/api/finance-summary/')
+        for key in ('income', 'expenses'):
+            self.assertEqual(after.data[key], before.data[key])
+
+    def test_finishing_with_a_difference_is_noted(self):
+        from .models import ReconciliationSession
+        self._expense('250', 'Paid in cash', 4)
+        pk = self._start(self.FILE).data['id']
+        ReconciliationLine.objects.filter(session=pk, status='pending').update(status='skipped')
+        self.assertEqual(self._post(pk, 'complete').status_code, 200)
+        notes = ReconciliationSession.objects.get(pk=pk).parse_notes
+        self.assertTrue(notes[-1].startswith('Finished with a difference of PKR'))

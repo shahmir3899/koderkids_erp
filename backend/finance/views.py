@@ -10,7 +10,7 @@ from rest_framework.decorators import api_view, action
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from django.core.cache import cache
-from .models import CategoryEntry, Transaction, Loan, Account
+from .models import ADJUSTMENT_CATEGORIES, CategoryEntry, Transaction, Loan, Account
 from .serializers import CategoryEntrySerializer, TransactionSerializer, LoanSerializer, AccountSerializer, BulkTransactionSerializer
 from dateutil.relativedelta import relativedelta
 from django.db.models.functions import TruncMonth
@@ -335,7 +335,7 @@ def finance_summary(request):
     # Aggregate straight from the ledger
     total_income = Transaction.objects.filter(
         transaction_type="Income"
-    ).exclude(category="Transfer").aggregate(total=Sum("amount"))["total"] or 0
+    ).exclude(category="Transfer").exclude(category__in=ADJUSTMENT_CATEGORIES).aggregate(total=Sum("amount"))["total"] or 0
 
     total_loans_received = Transaction.objects.filter(
         transaction_type="Income", category="Loan Received"
@@ -345,7 +345,7 @@ def finance_summary(request):
 
     expenses = Transaction.objects.filter(
         transaction_type="Expense"
-    ).exclude(category="Transfer").aggregate(total=Sum("amount"))["total"] or 0
+    ).exclude(category="Transfer").exclude(category__in=ADJUSTMENT_CATEGORIES).aggregate(total=Sum("amount"))["total"] or 0
 
     total_loans_paid = Transaction.objects.filter(
         transaction_type="Expense", category="Loan Paid"
@@ -482,7 +482,8 @@ def monthly_trends(request):
         current += relativedelta(months=1)
 
     # Base queryset for transactions in the date range
-    transactions_qs = Transaction.objects.filter(date__gte=start_date, date__lte=end_date)
+    transactions_qs = Transaction.objects.filter(
+        date__gte=start_date, date__lte=end_date).exclude(category__in=ADJUSTMENT_CATEGORIES)
     if school_id:
         transactions_qs = transactions_qs.filter(school_id=school_id)
 
@@ -607,7 +608,7 @@ def income_categories(request):
         transaction_type='Income',
         date__gte=start_date,
         date__lte=end_date
-    )
+    ).exclude(category__in=ADJUSTMENT_CATEGORIES)
     
     # Apply filters
     if school_id:
@@ -639,7 +640,7 @@ def income_categories(request):
     # Get list of all available categories for Income
     all_categories = Transaction.objects.filter(
         transaction_type='Income'
-    ).values_list('category', flat=True).distinct()
+    ).exclude(category__in=ADJUSTMENT_CATEGORIES).values_list('category', flat=True).distinct()
     
     return Response({
         'data': data,
@@ -682,12 +683,12 @@ def cash_flow(request):
         transaction_type='Income',
         date__gte=start_date,
         date__lte=end_date
-    )
+    ).exclude(category__in=ADJUSTMENT_CATEGORIES)
     expense_qs = Transaction.objects.filter(
         transaction_type='Expense',
         date__gte=start_date,
         date__lte=end_date
-    )
+    ).exclude(category__in=ADJUSTMENT_CATEGORIES)
     transfer_qs = Transaction.objects.filter(
         transaction_type='Transfer',
         date__gte=start_date,
@@ -1068,7 +1069,7 @@ def expense_categories(request):
         transaction_type='Expense',
         date__gte=start_date,
         date__lte=end_date
-    )
+    ).exclude(category__in=ADJUSTMENT_CATEGORIES)
     
     # Apply filters
     if school_id:
@@ -1100,7 +1101,7 @@ def expense_categories(request):
     # Get list of all available categories
     all_categories = Transaction.objects.filter(
         transaction_type='Expense'
-    ).values_list('category', flat=True).distinct()
+    ).exclude(category__in=ADJUSTMENT_CATEGORIES).values_list('category', flat=True).distinct()
     
     return Response({
         'data': data,

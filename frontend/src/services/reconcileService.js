@@ -64,12 +64,13 @@ export const reconcileLineAction = (id, lineId, action, body = {}) =>
     `Could not ${action} this line`
   );
 
-export const adjustReconciliation = (id, expectedDifference) =>
+// extra: {date, reason}
+export const adjustReconciliation = (id, expectedDifference, extra = {}) =>
   call(
     () =>
       client.post(
         `/api/ai/reconcile/${id}/adjust/`,
-        { confirm: true, expected_difference: String(expectedDifference) },
+        { ...extra, confirm: true, expected_difference: String(expectedDifference) },
         { headers: authHeaders() }
       ),
     'Could not create the adjustment'
@@ -105,6 +106,15 @@ export const mergeSplit = (id, body) =>
 export const decideEntries = (id, body) =>
   call(() => client.post(`/api/ai/reconcile/${id}/decide/`, body, { headers: authHeaders() }), 'Could not save your choice');
 
+// Do one action for many items; returns the refreshed full report plus bulk: {done, failed}.
+export const bulkReconcile = (id, body) =>
+  call(() => client.post(`/api/ai/reconcile/${id}/bulk/`, { confirm: true, ...body }, { headers: authHeaders() }),
+    'Could not do this for the selected items');
+
+// Undo a merge, bulk action or adjustment; returns the refreshed full report.
+export const undoReconcile = (id, historyId) =>
+  call(() => client.post(`/api/ai/reconcile/${id}/undo/`, { id: historyId }, { headers: authHeaders() }), 'Could not undo');
+
 export const discardReconciliation = (id) =>
   call(() => client.delete(`/api/ai/reconcile/${id}/`, { headers: authHeaders() }), 'Could not discard');
 
@@ -114,6 +124,8 @@ const reconcileService = {
   mergeDuplicate,
   mergeSplit,
   decideEntries,
+  bulkReconcile,
+  undoReconcile,
   skipEarlierRows,
   getBooksBalanceAt,
   getStatementColumns,

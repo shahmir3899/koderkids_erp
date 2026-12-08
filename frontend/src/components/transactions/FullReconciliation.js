@@ -1,11 +1,12 @@
 // Full (two-way) reconciliation report: what is on the statement but not in the books, what is in
 // the books but not on the statement, and where the balance difference comes from.
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { API_URL, getAuthHeaders } from '../../api';
-import { decideEntries, getFullReport } from '../../services/reconcileService';
+import { bulkReconcile, decideEntries, getFullReport, undoReconcile } from '../../services/reconcileService';
 import { DuplicateMerge } from './DuplicateMerge';
 import { SplitMerge } from './SplitMerge';
+import { FinishReconciliation } from './FinishReconciliation';
 import { LedgerEntryForm, ENDPOINT } from '../finance/LedgerEntryForm';
 
 const pkr = (n, plus = false) =>
@@ -16,6 +17,7 @@ const GAP_LABELS = [
   ['missing', 'Statement rows not in your books'],
   ['extra', 'Entries in your books but not on the statement'],
   ['kept', 'Entries you chose to keep'],
+  ['adjustments', 'Balance adjustments you added'],
   ['differing', 'Matched entries that change the balance by a different amount'],
   ['before', "Balance before the statement starts (statement's opening vs your earlier entries)"],
   ['stored_balance', "Account's saved balance vs the sum of its entries (a starting balance shows here too)"],
@@ -39,6 +41,8 @@ const s = {
     flex: '1 1 160px', minWidth: 0, margin: 0, padding: '6px 10px', borderRadius: 8, color: '#fff',
     border: '1px solid rgba(255,255,255,0.3)', background: 'rgba(255,255,255,0.1)',
   },
+  check: { width: 18, height: 18, margin: '0 10px 0 0', display: 'inline-block', flexShrink: 0 },
+  tools: { display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', margin: '8px 0' },
   error: { margin: '8px 0', color: '#FCA5A5' },
 };
 
@@ -48,13 +52,19 @@ const s = {
  * @param onReview  (lineId) => void, open a statement row in the review screen
  * @param onBack    () => void
  * @param onChanged () => void, after an entry was edited or deleted
+ * @param onFinished () => void, after the reconciliation was finished
  */
-export function FullReconciliation({ sessionId, accounts = [], onReview, onBack, onChanged }) {
+export function FullReconciliation({ sessionId, accounts = [], onReview, onBack, onChanged, onFinished }) {
   const [report, setReport] = useState(null);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState(null);
   const [busyId, setBusyId] = useState(null);
   const [showKept, setShowKept] = useState(false);
+  const [ticks, setTicks] = useState({}); // 'section:key' -> ticked, where the user changed it
+  const [bulkReason, setBulkReason] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [result, setResult] = useState(null); // {text, failed: [text]} of the last bulk action
+  const keptRef = useRef(null);
   const [keeping, setKeeping] = useState(null); // {id, reason}: entry being kept
 
   const load = useCallback(async () => {
@@ -66,6 +76,7 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
 
   const changed = () => {
     setEditing(null);
+    setResult(null);
     load();
     if (onChanged) onChanged();
   };
@@ -81,6 +92,69 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
   const merged = (data) => {
     setReport(data);
     if (onChanged) onChanged();
+  };
+
+  // ---- bulk actions ------------------------------------------------------
+  // item: {key, label, body (sent to the server), delta (change in the difference), ready (ticked at first)}
+  const ticked = (section, item) => ticks[`${section}:${item.key}`] ?? Boolean(item.ready);
+  const setTick = (section, items, on) =>
+    setTicks({ ...ticks, ...Object.fromEntries(items.map((i) => [`${section}:${i.key}`, on])) });
+  const box = (section, item) => item && (
+    <input type="checkbox" style={s.check} aria-label={`Select ${item.label}`} checked={ticked(section, item)}
+      onChange={(ev) => setTick(section, [item], ev.target.checked)} />
+  );
+
+  const runBulk = async (section, chosen, verb) => {
+    const before = report.gap?.difference;
+    const after = before == null ? null : before + chosen.reduce((sum, i) => sum + i.delta, 0);
+    if (!window.confirm(`${verb} ${chosen.length} selected?`
+      + (after == null ? '' : `\n\nDifference now: ${pkr(before, true)}\nExpected after: ${pkr(after, true)}`)
+      + '\n\nYou can undo this afterwards.')) return;
+    setBulkBusy(true);
+    setError('');
+    setResult(null);
+    const res = await bulkReconcile(sessionId, {
+      action: section, items: chosen.map((i) => i.body), ...(section === 'keep' ? { reason: bulkReason } : {}) });
+    setBulkBusy(false);
+    if (!res.ok) return setError(res.error);
+    setBulkReason('');
+    const labels = new Map(chosen.map((i) => [JSON.stringify(i.body), i.label]));
+    setResult({ text: `${res.data.bulk.done} of ${chosen.length} done.`,
+      failed: res.data.bulk.failed.map((f, n) => `${labels.get(JSON.stringify(f.item)) || `Item ${n + 1}`}: ${f.error}`) });
+    merged(res.data);
+  };
+
+  const bulkBar = (section, items, verb) => {
+    if (!items.length || report.status === 'completed') return null;
+    const chosen = items.filter((i) => ticked(section, i));
+    return (
+      <div style={s.tools}>
+        <label style={{ display: 'flex', alignItems: 'center', cursor: 'pointer' }}>
+          <input type="checkbox" style={s.check} checked={chosen.length === items.length}
+            onChange={(ev) => setTick(section, items, ev.target.checked)} />
+          Select all
+        </label>
+        {section === 'keep' && chosen.length > 0 && (
+          <input aria-label="Reason for all" placeholder="Why keep them? (optional)" style={s.input} maxLength={300}
+            value={bulkReason} onChange={(ev) => setBulkReason(ev.target.value)} />
+        )}
+        <button type="button" style={{ ...s.btn('#6EE7B7'), marginLeft: 0, opacity: chosen.length ? 1 : 0.5 }}
+          disabled={!chosen.length || bulkBusy} onClick={() => runBulk(section, chosen, verb)}>
+          {`${verb} selected (${chosen.length})`}
+        </button>
+      </div>
+    );
+  };
+
+  const undoLast = async (h) => {
+    if (!window.confirm(`Undo "${h.label}"? The entries and balances go back to how they were.`)) return;
+    setBulkBusy(true);
+    setError('');
+    setResult(null);
+    const res = await undoReconcile(sessionId, h.id);
+    setBulkBusy(false);
+    if (!res.ok) return setError(res.error);
+    merged(res.data);
   };
 
   const remove = async (e) => {
@@ -99,9 +173,10 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
     }
   };
 
-  const entryRow = (e, note) => (
+  const entryRow = (e, note, item) => (
     <div key={e.id} style={s.row}>
-      <span>
+      {box('keep', item)}
+      <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
         {e.date || 'No date'} · {e.notes || e.category}
         {e.likely_duplicate && <span style={s.tag}>Likely duplicate</span>}
         <div style={s.muted}>
@@ -151,6 +226,34 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
   const extra = report.extra.filter((e) => !e.kept && !inPair.has(e.id))
     .sort((a, b) => Number(b.likely_duplicate) - Number(a.likely_duplicate));
 
+  const open = report.status !== 'completed';
+  const dupItems = duplicates.map((d) => {
+    const gone = d.entries.find((e) => e.id !== d.keep_id);
+    return { key: pairKey(d), label: `${gone.date} ${gone.notes || gone.category}`, ready: d.likely, delta: gone.effect || 0,
+      body: { keep_id: d.keep_id, remove_id: gone.id } };
+  });
+  const splitItems = splits.map((d) => {
+    const total = (rows) => rows.reduce((sum, r) => sum + r.amount, 0);
+    return { key: d.key, label: d.entries.map((e) => e.notes || e.category).join(' + '),
+      delta: total(d.rows.filter((r) => r.in_books)),
+      body: { keep: d.keep, entry_ids: d.entries.map((e) => e.id),
+        rows: d.rows.map((r) => ({ line_id: r.line_id, category: r.category, notes: r.notes })) } };
+  });
+  // A row that may be part of a split payment is settled there, not added again.
+  const inSplit = new Set(splits.flatMap((d) => d.rows.map((r) => r.line_id)));
+  const addItems = new Map(report.missing.filter((l) => l.ready && !inSplit.has(l.id)).map((l) => [l.id, {
+    key: l.id, label: `${l.date || 'No date'} ${l.description}`, ready: true, delta: l.withdrawal - l.deposit, body: l.id }]));
+  const keepItems = new Map(open ? extra.map((e) => [e.id, {
+    key: e.id, label: `${e.date || 'No date'} ${e.notes || e.category}`, delta: 0, body: e.id }]) : []);
+  const last = report.history?.[0];
+  const count = (n, one, many) => (n ? [`${n} ${n === 1 ? one : many}`] : []);
+  const left = [
+    ...count(report.pending, 'row waiting for review', 'rows waiting for review'),
+    ...count(duplicates.length, 'possible duplicate', 'possible duplicates'),
+    ...count(splits.length, 'split payment', 'split payments'),
+    ...count(extra.length, 'entry not on the statement', 'entries not on the statement'),
+  ];
+
   return (
     <div style={{ paddingTop: 16 }}>
       {back}
@@ -159,6 +262,20 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
         {report.period.from} to {report.period.to} · {report.matched} of {report.rows} statement rows are in your books
       </div>
       {problem}
+      {result && (
+        <div role="status" style={s.card}>
+          {result.text}{result.failed.length > 0 && ` ${result.failed.length} skipped:`}
+          {result.failed.map((f) => <div key={f} style={s.error}>{f}</div>)}
+        </div>
+      )}
+      {last && open && (
+        <div style={s.tools}>
+          <span style={s.muted}>Last action: {last.label}</span>
+          <button type="button" style={{ ...s.btn(), marginLeft: 0 }} disabled={bulkBusy} onClick={() => undoLast(last)}>
+            Undo last action
+          </button>
+        </div>
+      )}
 
       <div style={s.card}>
         <strong>Where the difference comes from</strong>
@@ -188,15 +305,21 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
       {duplicates.length > 0 && (
         <div style={s.card}>
           <strong>Entered twice? ({duplicates.length})</strong>
-          <div style={s.muted}>These look like one payment entered twice. Nothing changes until you merge.</div>
-          {duplicates.map((d) => (
-            <DuplicateMerge
-              key={pairKey(d)}
-              sessionId={sessionId}
-              pair={d}
-              onMerged={merged}
-              onNotDuplicate={() => decide({ kind: 'not_duplicate', ids: d.entries.map((e) => e.id) })}
-            />
+          <div style={s.muted}>These look like one payment entered twice. Nothing changes until you merge. Merge selected uses
+            the suggested result; use Compare to change it first.</div>
+          {bulkBar('merge_duplicates', dupItems, 'Merge')}
+          {duplicates.map((d, i) => (
+            <div key={pairKey(d)} style={{ display: 'flex', alignItems: 'flex-start' }}>
+              <span style={{ paddingTop: 24 }}>{open && box('merge_duplicates', dupItems[i])}</span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <DuplicateMerge
+                  sessionId={sessionId}
+                  pair={d}
+                  onMerged={merged}
+                  onNotDuplicate={() => decide({ kind: 'not_duplicate', ids: d.entries.map((e) => e.id) })}
+                />
+              </div>
+            </div>
           ))}
         </div>
       )}
@@ -204,25 +327,34 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
       {splits.length > 0 && (
         <div style={s.card}>
           <strong>Split payments? ({splits.length})</strong>
-          <div style={s.muted}>Your entries add up exactly to these statement rows. Nothing changes until you merge.</div>
-          {splits.map((d) => (
-            <SplitMerge
-              key={d.key}
-              sessionId={sessionId}
-              split={d}
-              onMerged={merged}
-              onSeparate={() => decide({ kind: 'not_duplicate', ids: d.entry_ids })}
-            />
+          <div style={s.muted}>Your entries add up exactly to these statement rows. Nothing changes until you merge. Merge
+            selected uses the suggested result; use Compare to change it first.</div>
+          {bulkBar('merge_splits', splitItems, 'Merge')}
+          {splits.map((d, i) => (
+            <div key={d.key} style={{ display: 'flex', alignItems: 'flex-start' }}>
+              <span style={{ paddingTop: 24 }}>{open && box('merge_splits', splitItems[i])}</span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <SplitMerge
+                  sessionId={sessionId}
+                  split={d}
+                  onMerged={merged}
+                  onSeparate={() => decide({ kind: 'not_duplicate', ids: d.entry_ids })}
+                />
+              </div>
+            </div>
           ))}
         </div>
       )}
 
       <div style={s.card}>
         <strong>On the statement, not in your books ({report.missing.length})</strong>
+        {bulkBar('add_rows', [...addItems.values()], 'Add')}
         {report.missing.map((l) => (
           <div key={l.id} style={s.row}>
-            <span>
+            {open && box('add_rows', addItems.get(l.id))}
+            <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
               {l.date || 'No date'} · {l.description}
+              {addItems.has(l.id) && <div style={s.muted}>Will be added as {l.type}{l.category ? ` · ${l.category}` : ''}</div>}
               <div><strong>{pkr(l.deposit - l.withdrawal, true)}</strong></div>
             </span>
             {['pending', 'skipped'].includes(l.status)
@@ -234,11 +366,12 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
 
       <div style={s.card}>
         <strong>In your books, not on the statement ({extra.length})</strong>
-        {extra.map((e) => entryRow(e))}
+        {bulkBar('keep', [...keepItems.values()], 'Keep')}
+        {extra.map((e) => entryRow(e, null, keepItems.get(e.id)))}
       </div>
 
       {kept.length > 0 && (
-        <div style={s.card}>
+        <div style={s.card} ref={keptRef}>
           <strong>Kept by you ({kept.length})</strong>
           <button type="button" style={s.btn()} aria-expanded={showKept} onClick={() => setShowKept(!showKept)}>
             {showKept ? 'Hide' : 'Show'}
@@ -252,6 +385,32 @@ export function FullReconciliation({ sessionId, accounts = [], onReview, onBack,
           <strong>Matched, but the balance changes differently ({report.differing.length})</strong>
           {report.differing.map((d) => entryRow(d.entry,
             `Statement ${pkr(d.statement, true)} · Your books ${pkr(d.entry.effect, true)}`))}
+        </div>
+      )}
+
+      {report.adjustments?.length > 0 && (
+        <div style={s.card}>
+          <strong>Balance adjustments ({report.adjustments.length})</strong>
+          <div style={s.muted}>Left out of income and expense reports.</div>
+          {report.adjustments.map((e) => entryRow(e, pkr(e.effect, true)))}
+        </div>
+      )}
+
+      {open && (
+        <div style={s.card}>
+          <strong>Finish</strong>
+          <FinishReconciliation
+            sessionId={sessionId}
+            report={report}
+            left={left}
+            keptCount={kept.length}
+            onShowKept={() => {
+              setShowKept(true);
+              keptRef.current?.scrollIntoView?.({ behavior: 'smooth' });
+            }}
+            onAdjusted={changed}
+            onFinished={onFinished}
+          />
         </div>
       )}
 
