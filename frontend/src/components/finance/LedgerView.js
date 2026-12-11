@@ -5,6 +5,7 @@ import axios from 'axios';
 import { accountLabel } from '../common/ui/AccountSelect';
 import { API_URL, getAuthHeaders } from '../../api';
 import { LedgerEntryForm, ENDPOINT } from './LedgerEntryForm';
+import { DATE_PRESETS, presetRange, matchPreset, rangeLabel } from '../../utils/datePresets';
 
 const fmt = (v) => (v ? Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 }) : '');
 
@@ -22,8 +23,28 @@ const s = {
   td: { padding: 8, borderBottom: '1px solid rgba(255,255,255,0.08)', verticalAlign: 'top' },
   num: { textAlign: 'right', whiteSpace: 'nowrap' },
   muted: { color: 'rgba(255,255,255,0.6)', fontSize: 12 },
+  chips: { display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10, alignItems: 'center' },
+  chip: (on) => ({
+    padding: '5px 12px', borderRadius: 999, cursor: 'pointer', fontSize: 12, fontWeight: 600,
+    border: `1px solid ${on ? '#fff' : 'rgba(255,255,255,0.3)'}`,
+    background: on ? 'rgba(255,255,255,0.95)' : 'rgba(255,255,255,0.08)',
+    color: on ? '#3B2A7A' : '#fff',
+  }),
+  menuWrap: { position: 'relative' },
+  menu: {
+    position: 'absolute', right: 0, top: 'calc(100% + 4px)', zIndex: 20, minWidth: 190, padding: 4,
+    borderRadius: 8, background: '#fff', boxShadow: '0 8px 24px rgba(0,0,0,0.25)',
+  },
+  menuItem: {
+    display: 'block', width: '100%', textAlign: 'left', padding: '8px 12px', border: 'none', borderRadius: 6,
+    background: 'transparent', color: '#1F2937', fontSize: 13, cursor: 'pointer',
+  },
+  download: {
+    padding: '8px 14px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.5)',
+    background: 'rgba(255,255,255,0.12)', color: '#fff', fontWeight: 700, cursor: 'pointer',
+  },
   add: {
-    marginLeft: 'auto', padding: '8px 14px', borderRadius: 8, border: 'none', background: '#059669',
+    padding: '8px 14px', borderRadius: 8, border: 'none', background: '#059669',
     color: '#fff', fontWeight: 700, cursor: 'pointer',
   },
   act: (danger) => ({
@@ -43,6 +64,122 @@ export function LedgerView({ accounts = [], onChange }) {
   // null = closed, 'new' = add, or the ledger row being edited.
   const [editing, setEditing] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [exporting, setExporting] = useState(null);   // 'xlsx' | 'pdf' | null
+  // Remember the clicked preset: some ranges overlap (Last 3 Months = This Quarter in Oct-Dec).
+  const [preset, setPreset] = useState('all');
+
+  const applyPreset = (key) => {
+    const r = presetRange(key);
+    setPreset(key);
+    setStart(r.start);
+    setEnd(r.end);
+  };
+
+  const typeDate = (which, value) => {
+    const ns = which === 'start' ? value : start;
+    const ne = which === 'end' ? value : end;
+    setPreset(matchPreset(ns, ne));
+    (which === 'start' ? setStart : setEnd)(value);
+  };
+
+  const accountName = () => {
+    if (account === 'all') return 'All Cash + Bank accounts (combined)';
+    const a = accounts.find((x) => String(x.id) === String(account));
+    return a ? a.account_name : `Account ${account}`;
+  };
+
+  const fileBase = () => {
+    const name = accountName().split(' (')[0].replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const period = start || end ? `${start || 'start'}_to_${end || 'today'}` : 'All-Time';
+    return `Ledger_${name}_${period}`;
+  };
+
+  const downloadExcel = async () => {
+    setMenuOpen(false);
+    setExporting('xlsx');
+    setError(null);
+    try {
+      const params = { account };
+      if (start) params.start_date = start;
+      if (end) params.end_date = end;
+      const res = await axios.get(`${API_URL}/api/ledger/export/`, {
+        headers: getAuthHeaders(), params, responseType: 'blob',
+      });
+      const url = URL.createObjectURL(new Blob([res.data], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${fileBase()}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      console.error('Ledger Excel export failed', err);
+      setError('Could not download the Excel file');
+    } finally {
+      setExporting(null);
+    }
+  };
+
+  const downloadPdf = async () => {
+    setMenuOpen(false);
+    if (!data) return;
+    setExporting('pdf');
+    setError(null);
+    try {
+      const [{ jsPDF }, { default: autoTable }] = await Promise.all([import('jspdf'), import('jspdf-autotable')]);
+      const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+      const money = (v) => fmt(v) || '';
+      doc.setFontSize(15);
+      doc.text('Ledger - Withdrawal / Deposit / Balance', 40, 40);
+      doc.setFontSize(10);
+      doc.text(`Account: ${accountName()}`, 40, 58);
+      doc.text(`Period: ${rangeLabel(start, end)}`, 40, 72);
+      doc.text(`Generated: ${new Date().toLocaleString()}`, 40, 86);
+
+      const body = [];
+      if (start) body.push([start, 'Opening balance', '', '', '', money(data.opening_balance) || '0']);
+      data.rows.forEach((r) => {
+        const sub = [r.type !== 'Transfer' && (r.to_account || r.from_account), r.school, r.notes]
+          .filter(Boolean).join(' · ');
+        body.push([r.date || '—', describe(r), sub, money(r.withdrawal), money(r.deposit), money(r.balance) || '0']);
+      });
+      autoTable(doc, {
+        startY: 100,
+        head: [['Date', 'Description', 'Details', 'Withdrawal', 'Deposit', 'Balance']],
+        body,
+        foot: [['', 'Totals / Closing balance', '', money(data.total_withdrawal) || '0',
+          money(data.total_deposit) || '0', money(data.closing_balance) || '0']],
+        styles: { fontSize: 8, cellPadding: 4 },
+        headStyles: { fillColor: [30, 20, 60] },
+        footStyles: { fillColor: [235, 235, 245], textColor: 20, fontStyle: 'bold' },
+        columnStyles: {
+          0: { cellWidth: 62 }, 1: { cellWidth: 170 },
+          3: { halign: 'right', cellWidth: 75 }, 4: { halign: 'right', cellWidth: 75 },
+          5: { halign: 'right', cellWidth: 80 },
+        },
+        didDrawPage: () => {
+          const h = doc.internal.pageSize.getHeight();
+          doc.setFontSize(8);
+          doc.text(`Page ${doc.internal.getNumberOfPages()}`, doc.internal.pageSize.getWidth() - 70, h - 20);
+        },
+      });
+      if (account === 'all') {
+        doc.setFontSize(8);
+        doc.text("Combined view skips transfers between your own Cash/Bank accounts (they don't change the total).",
+          40, doc.lastAutoTable.finalY + 16);
+      }
+      doc.save(`${fileBase()}.pdf`);
+    } catch (err) {
+      console.error('Ledger PDF export failed', err);
+      setError('Could not create the PDF');
+    } finally {
+      setExporting(null);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -98,10 +235,34 @@ export function LedgerView({ accounts = [], onChange }) {
           ))}
         </select>
         <label style={s.muted}>From</label>
-        <input type="date" style={s.input} value={start} onChange={(e) => setStart(e.target.value)} />
+        <input type="date" style={s.input} value={start} onChange={(e) => typeDate('start', e.target.value)} />
         <label style={s.muted}>To</label>
-        <input type="date" style={s.input} value={end} onChange={(e) => setEnd(e.target.value)} />
-        <button type="button" style={s.add} onClick={() => setEditing('new')}>+ Add entry</button>
+        <input type="date" style={s.input} value={end} onChange={(e) => typeDate('end', e.target.value)} />
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
+          <div style={s.menuWrap}>
+            <button type="button" style={{ ...s.download, opacity: !data || loading || exporting ? 0.6 : 1 }}
+              disabled={!data || loading || !!exporting} aria-haspopup="menu" aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((o) => !o)}>
+              {exporting ? 'Preparing…' : 'Download ▾'}
+            </button>
+            {menuOpen && (
+              <div style={s.menu} role="menu" onMouseLeave={() => setMenuOpen(false)}>
+                <button type="button" role="menuitem" style={s.menuItem} onClick={downloadExcel}>Excel (.xlsx)</button>
+                <button type="button" role="menuitem" style={s.menuItem} onClick={downloadPdf}>PDF</button>
+              </div>
+            )}
+          </div>
+          <button type="button" style={s.add} onClick={() => setEditing('new')}>+ Add entry</button>
+        </div>
+      </div>
+
+      <div style={s.chips} role="group" aria-label="Date range presets">
+        {DATE_PRESETS.map((p) => (
+          <button key={p.key} type="button" style={s.chip(preset === p.key)} aria-pressed={preset === p.key}
+            onClick={() => applyPreset(p.key)}>{p.label}</button>
+        ))}
+        <span style={{ ...s.chip(preset === 'custom'), cursor: 'default' }}>Custom</span>
+        <span style={{ ...s.muted, marginLeft: 6 }}>{rangeLabel(start, end)}</span>
       </div>
 
       {error && <p style={{ color: '#F87171' }}>{error}</p>}

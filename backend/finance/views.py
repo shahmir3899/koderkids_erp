@@ -264,21 +264,27 @@ def _ledger_delta(txn, account_ids):
     return sum((d for acc, d in pairs if acc in account_ids), Decimal("0"))
 
 
-@api_view(["GET"])
-@permission_classes([IsAuthenticated, IsAdminUser])
-def ledger(request):
+def _build_ledger(params):
     """
-    Combined ledger: withdrawal / deposit / running balance.
-    ?account=all (default: all Cash + Bank accounts) or an account id; optional start_date, end_date (YYYY-MM-DD).
-    Movements between accounts in the same view cancel out and are skipped.
+    Shared by the ledger screen and its Excel export so both always show the same numbers.
+    params: account ('all' or an id), optional start_date / end_date (YYYY-MM-DD).
     """
-    account_param = request.query_params.get("account", "all")
+    account_param = params.get("account", "all") or "all"
     if account_param == "all":
         account_ids = set(Account.objects.exclude(account_type="Person").values_list("id", flat=True))
     else:
-        account_ids = {int(account_param)}
-    start = request.query_params.get("start_date")
-    end = request.query_params.get("end_date")
+        try:
+            account_ids = {int(account_param)}
+        except (TypeError, ValueError):
+            raise ValidationError({"account": "Must be 'all' or an account id."})
+    start = params.get("start_date") or None
+    end = params.get("end_date") or None
+    for key, val in (("start_date", start), ("end_date", end)):
+        if val:
+            try:
+                datetime.strptime(val, "%Y-%m-%d")
+            except ValueError:
+                raise ValidationError({key: "Use YYYY-MM-DD."})
 
     txns = (Transaction.objects
             .filter(Q(from_account_id__in=account_ids) | Q(to_account_id__in=account_ids))
@@ -321,13 +327,128 @@ def ledger(request):
             "deposit": float(dep),
             "balance": float(balance),
         })
-    return Response({
+    return {
         "opening_balance": float(opening),
         "closing_balance": float(balance),
         "total_deposit": float(total_dep),
         "total_withdrawal": float(total_wd),
         "rows": rows,
-    })
+    }
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated, IsAdminUser])
+def ledger(request):
+    """
+    Combined ledger: withdrawal / deposit / running balance.
+    ?account=all (default: all Cash + Bank accounts) or an account id; optional start_date, end_date (YYYY-MM-DD).
+    Movements between accounts in the same view cancel out and are skipped.
+    """
+    return Response(_build_ledger(request.query_params))
+
+
+def _ledger_description(r):
+    if r["type"] == "Transfer":
+        return f"Transfer {r['from_account'] or ''} → {r['to_account'] or ''}"
+    return r["category"] or ""
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated, IsAdminUser])
+def ledger_export(request):
+    """Same query params as /ledger/; returns the ledger as an .xlsx file."""
+    from io import BytesIO
+    from django.http import HttpResponse
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+
+    params = request.query_params
+    data = _build_ledger(params)
+    account_param = params.get("account", "all") or "all"
+    if account_param == "all":
+        account_name = "All Cash + Bank accounts (combined)"
+    else:
+        acc = Account.objects.filter(id=int(account_param)).first()
+        account_name = acc.account_name if acc else f"Account {account_param}"
+    start = params.get("start_date") or ""
+    end = params.get("end_date") or ""
+    if start and end:
+        range_text = f"{start} to {end}"
+    elif start or end:
+        range_text = f"From {start}" if start else f"Up to {end}"
+    else:
+        range_text = "All time"
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Ledger"
+    money = "#,##0.##;-#,##0.##;0"
+    bold = Font(bold=True)
+    thin = Side(style="thin", color="BBBBBB")
+
+    ws.append(["Ledger - Withdrawal / Deposit / Balance"])
+    ws["A1"].font = Font(bold=True, size=14)
+    ws.append(["Account", account_name])
+    ws.append(["Period", range_text])
+    ws.append(["Generated", now().strftime("%Y-%m-%d %H:%M")])
+    for r in range(2, 5):
+        ws.cell(row=r, column=1).font = bold
+    ws.append([])
+
+    headers = ["Date", "Type", "Description", "Account", "School", "Notes", "Withdrawal", "Deposit", "Balance"]
+    ws.append(headers)
+    header_row = ws.max_row
+    for col in range(1, len(headers) + 1):
+        c = ws.cell(row=header_row, column=col)
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="1E143C")
+        c.alignment = Alignment(horizontal="right" if col >= 7 else "left")
+        c.border = Border(bottom=thin)
+
+    if start:
+        ws.append([datetime.strptime(start, "%Y-%m-%d").date(), "", "Opening balance", "", "", "", None, None,
+                   data["opening_balance"]])
+        ws.cell(row=ws.max_row, column=3).font = Font(italic=True)
+
+    for r in data["rows"]:
+        acct = "" if r["type"] == "Transfer" else (r["to_account"] or r["from_account"] or "")
+        ws.append([
+            r["date"], r["type"], _ledger_description(r), acct, r["school"] or "", r["notes"] or "",
+            r["withdrawal"] or None, r["deposit"] or None, r["balance"],
+        ])
+
+    ws.append(["", "", "Totals / Closing balance", "", "", "",
+               data["total_withdrawal"], data["total_deposit"], data["closing_balance"]])
+    total_row = ws.max_row
+    for col in range(1, len(headers) + 1):
+        c = ws.cell(row=total_row, column=col)
+        c.font = bold
+        c.border = Border(top=thin)
+
+    for row in ws.iter_rows(min_row=header_row + 1, max_row=total_row):
+        row[0].number_format = "yyyy-mm-dd"
+        for c in row[6:9]:
+            c.number_format = money
+
+    if account_param == "all":
+        ws.append([])
+        ws.append(["Combined view skips transfers between your own Cash/Bank accounts (they don't change the total)."])
+        ws.cell(row=ws.max_row, column=1).font = Font(italic=True, color="666666")
+
+    for col, width in zip("ABCDEFGHI", (12, 10, 34, 18, 30, 34, 14, 14, 14)):
+        ws.column_dimensions[col].width = width
+    ws.freeze_panes = ws.cell(row=header_row + 1, column=1)
+
+    buf = BytesIO()
+    wb.save(buf)
+    safe = "".join(ch if ch.isalnum() else "-" for ch in account_name.split(" (")[0]).strip("-")
+    period = f"{start or 'start'}_to_{end or 'today'}" if (start or end) else "All-Time"
+    filename = f"Ledger_{safe}_{period}.xlsx"
+    resp = HttpResponse(buf.getvalue(),
+                        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    resp["Content-Disposition"] = f'attachment; filename="{filename}"'
+    resp["Access-Control-Expose-Headers"] = "Content-Disposition"
+    return resp
 
 @api_view(["GET"])
 def finance_summary(request):

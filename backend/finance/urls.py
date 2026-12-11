@@ -4,7 +4,7 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     ExpenseViewSet, IncomeViewSet, LoanViewSet, AccountViewSet, TransferViewSet,
     UnifiedTransactionViewSet,
-    account_balances, ledger, category_entries, finance_summary, loan_summary,
+    account_balances, ledger, ledger_export, category_entries, finance_summary, loan_summary,
     monthly_trends, cash_flow, account_balance_history, expense_categories, income_categories
 )
 
@@ -44,6 +44,7 @@ urlpatterns = [
     # Summary endpoints
     path('loan-summary/', loan_summary, name='loan-summary'),
     path('ledger/', ledger, name='ledger'),
+    path('ledger/export/', ledger_export, name='ledger-export'),
     path('account-balances/', account_balances, name='account-balances'),
     path('finance-summary/', finance_summary, name='finance-summary'),
     path('categories/', category_entries, name='category-entries'),
